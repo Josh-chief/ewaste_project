@@ -1,0 +1,6 @@
+[server]
+port = 8501
+maxUploadSize = 20        # MB, for Excel entry sheets
+
+[browser]
+gatherUsageStats = false

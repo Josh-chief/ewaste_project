@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""
+ewaste.py - retrieve, update and export the e-waste collection database (SQLite, standard library only;
+Excel import/export additionally needs `openpyxl`).
+
+  python3 ewaste.py summary                       # devices collected per fiscal year
+  python3 ewaste.py summary --by category
+  python3 ewaste.py deliveries --fy 2025-26 --org kengen
+  python3 ewaste.py devices --fy 2025-26 --no-consumables
+  python3 ewaste.py show 120                      # one collection with its deliveries + device breakdown
+  python3 ewaste.py add --date 2026-11-25 --org "ICT Authority" --qty 80 --item CPU=30 --item Monitors=30 --item UPS=20
+  python3 ewaste.py update-delivery 280 --qty 85
+  python3 ewaste.py template                      # blank Excel entry sheet; fill it, then:
+  python3 ewaste.py import-xlsx new_deliveries.xlsx            # dry run
+  python3 ewaste.py import-xlsx new_deliveries.xlsx --commit   # apply
+  python3 ewaste.py query "SELECT * FROM v_fy_summary"
+  python3 ewaste.py check ; python3 ewaste.py quality
+  python3 ewaste.py export-xlsx ewaste_export.xlsx
+
+The database path defaults to ewaste.db next to this script (override with --db or $EWASTE_DB).
+"""
+import argparse, csv, datetime as dt, difflib, os, re, sqlite3, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_DB = os.environ.get('EWASTE_DB') or os.path.join(HERE, 'ewaste.db')
+
+
+def akey(s):
+    return re.sub(r'\s+', ' ', str(s).lower()).strip()
+
+
+def connect(path, readonly=False):
+    if not os.path.exists(path):
+        sys.exit(f'Database not found: {path}')
+    if readonly:
+        con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    else:
+        con = sqlite3.connect(path)
+    con.execute('PRAGMA foreign_keys = ON')
+    con.row_factory = sqlite3.Row
+    return con
+
+
+# ------------------------------------------------------------------ printing
+def show_rows(rows, csv_out=False, limit=None):
+    if not rows:
+        print('(no rows)'); return
+    cols = rows[0].keys()
+    data = [[('' if r[c] is None else r[c]) for c in cols] for r in rows]
+    if csv_out:
+        w = csv.writer(sys.stdout); w.writerow(cols); w.writerows(data); return
+    shown = data if not limit else data[:limit]
+    width = [min(60, max(len(str(c)), *(len(f'{v:,}' if isinstance(v, int) and not isinstance(v, bool) else str(v)) for v in (row[i] for row in shown)))) for i, c in enumerate(cols)]
+    def fmt(v, w, num):
+        s = f'{v:,}' if isinstance(v, int) and not isinstance(v, bool) else str(v)
+        s = s if len(s) <= w else s[:w - 1] + '…'
+        return s.rjust(w) if num else s.ljust(w)
+    print('  '.join(str(c).ljust(w) for c, w in zip(cols, width)))
+    print('  '.join('-' * w for w in width))
+    for row in shown:
+        print('  '.join(fmt(v, w, isinstance(v, (int, float))) for v, w in zip(row, width)))
+    if limit and len(data) > limit:
+        print(f'... {len(data) - limit} more rows (use --csv or --limit 0 to see all)')
+
+
+# ------------------------------------------------------------------ lookups
+def fy_of(date_iso):
+    d = dt.date.fromisoformat(date_iso)
+    y = d.year if d.month >= 7 else d.year - 1
+    return f'{y}-{str(y + 1)[2:]}'
+
+
+def parse_date(s):
+    s = s.strip()
+    for f in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%d %b %Y', '%d %B %Y'):
+        try: return dt.datetime.strptime(s, f).date().isoformat()
+        except ValueError: pass
+    sys.exit(f"Cannot read date '{s}'. Use YYYY-MM-DD.")
+
+
+def resolve_org(con, name, create_category=None):
+    k = akey(name)
+    r = con.execute('SELECT org_id, site FROM organization_aliases WHERE alias=?', (k,)).fetchone()
+    if r: return r['org_id'], r['site'], False
+    r = con.execute('SELECT org_id FROM organizations WHERE lower(name)=?', (k,)).fetchone()
+    if r: return r['org_id'], None, False
+    if create_category:
+        cid = resolve_category(con, create_category)
+        cur = con.execute('INSERT INTO organizations(name, default_category_id) VALUES (?,?)', (name.strip(), cid))
+        con.execute('INSERT OR IGNORE INTO organization_aliases VALUES (?,?,NULL)', (k, cur.lastrowid))
+        return cur.lastrowid, None, True
+    names = [r['name'] for r in con.execute('SELECT name FROM organizations')]
+    close = difflib.get_close_matches(name, names, n=5, cutoff=0.5)
+    sys.exit(f"Organization '{name}' not found." + (f" Did you mean: {'; '.join(close)}?" if close else '') +
+             "\nUse the exact name above, or add --new-org with --category to create it.")
+
+
+def resolve_category(con, name):
+    r = con.execute('SELECT category_id FROM org_categories WHERE lower(name)=?', (akey(name),)).fetchone()
+    if r: return r['category_id']
+    names = [r['name'] for r in con.execute('SELECT name FROM org_categories ORDER BY sort_order')]
+    sys.exit(f"Unknown category '{name}'. Choose one of: {', '.join(names)}")
+
+
+def resolve_device(con, name):
+    k = akey(name)
+    r = con.execute('SELECT device_type_id FROM device_aliases WHERE alias=?', (k,)).fetchone()
+    if r: return r['device_type_id']
+    r = con.execute('SELECT device_type_id FROM device_types WHERE lower(name)=?', (k,)).fetchone()
+    if r: return r['device_type_id']
+    names = [r['name'] for r in con.execute('SELECT name FROM device_types')]
+    close = difflib.get_close_matches(name, names, n=5, cutoff=0.4)
+    sys.exit(f"Device type '{name}' not recognised." + (f" Did you mean: {'; '.join(close)}?" if close else '') +
+             "\nList them with:  ewaste.py query \"SELECT name FROM device_types\"   or add a new one with  ewaste.py add-device-type")
+
+
+def get_fy(con, label):
+    r = con.execute('SELECT fy_id FROM fiscal_years WHERE label=?', (label,)).fetchone()
+    if r: return r['fy_id']
+    y = int(label[:4])
+    cur = con.execute('INSERT INTO fiscal_years(label,start_date,end_date,is_complete,notes) VALUES (?,?,?,0,?)',
+                      (label, f'{y}-07-01', f'{y + 1}-06-30', 'added automatically'))
+    print(f'  (created fiscal year {label})')
+    return cur.lastrowid
+
+
+def parse_items(con, items):
+    out = {}
+    for it in items or []:
+        if '=' not in it: sys.exit(f"Item '{it}' must look like  CPU=10")
+        n, q = it.rsplit('=', 1)
+        try: q = int(q)
+        except ValueError: sys.exit(f"Quantity in '{it}' must be a whole number")
+        did = resolve_device(con, n)
+        out[did] = out.get(did, 0) + q
+    return out
+
+
+# ------------------------------------------------------------------ core writes
+def new_collection(con, fy_label, org_id, cat_id, site, date_iso, qty, items, date_raw=None, note=None, source='ewaste.py'):
+    fy_id = get_fy(con, fy_label)
+    cur = con.execute('INSERT INTO collections(fy_id,org_id,category_id,site,notes,source_ref) VALUES (?,?,?,?,?,?)', (fy_id, org_id, cat_id, site, note, source))
+    cid = cur.lastrowid
+    cur = con.execute('INSERT INTO deliveries(collection_id,delivery_date,date_as_recorded,quantity,source_ref) VALUES (?,?,?,?,?)', (cid, date_iso, date_raw or date_iso, qty, source))
+    for did, q in items.items():
+        if q: con.execute('INSERT INTO collection_items(collection_id,device_type_id,quantity) VALUES (?,?,?)', (cid, did, q))
+    return cid, cur.lastrowid
+
+
+# ------------------------------------------------------------------ commands
+def cmd_summary(a):
+    con = connect(a.db, True)
+    if a.by == 'category':
+        rows = con.execute('SELECT fiscal_year, category, devices_delivered, organizations, collections FROM v_fy_category ORDER BY fiscal_year, devices_delivered DESC').fetchall()
+    elif a.by == 'month':
+        rows = con.execute('SELECT * FROM v_monthly ORDER BY month').fetchall()
+    else:
+        rows = con.execute('SELECT fiscal_year, devices_delivered, organizations, deliveries, CASE WHEN is_complete THEN \'complete\' ELSE \'in progress\' END AS status FROM v_fy_summary ORDER BY fiscal_year').fetchall()
+        show_rows(rows, a.csv); tot = sum(r['devices_delivered'] for r in rows)
+        if not a.csv: print(f'\nTotal devices delivered: {tot:,}')
+        return
+    show_rows(rows, a.csv, a.limit)
+
+
+def cmd_deliveries(a):
+    con = connect(a.db, True)
+    w, p = ['1=1'], []
+    if a.fy: w.append('fiscal_year=?'); p.append(a.fy)
+    if a.org: w.append('(organization LIKE ? OR IFNULL(site,\'\') LIKE ?)'); p += [f'%{a.org}%'] * 2
+    if a.category: w.append('category LIKE ?'); p.append(f'%{a.category}%')
+    if a.since: w.append('delivery_date >= ?'); p.append(parse_date(a.since))
+    if a.until: w.append('delivery_date <= ?'); p.append(parse_date(a.until))
+    rows = con.execute(f"SELECT delivery_id, collection_id, fiscal_year, delivery_date, category, organization, site, quantity FROM v_deliveries WHERE {' AND '.join(w)} ORDER BY COALESCE(delivery_date,'0'), delivery_id", p).fetchall()
+    show_rows(rows, a.csv, a.limit)
+    if not a.csv and rows: print(f'\n{len(rows)} deliveries, {sum(r["quantity"] for r in rows):,} devices')
+
+
+def cmd_orgs(a):
+    con = connect(a.db, True)
+    like = f'%{a.search}%' if a.search else '%'
+    rows = con.execute('SELECT * FROM v_org_totals WHERE organization LIKE ? ORDER BY devices_delivered DESC', (like,)).fetchall()
+    show_rows(rows, a.csv, a.limit)
+
+
+def cmd_devices(a):
+    con = connect(a.db, True)
+    w, p = ['1=1'], []
+    if a.fy: w.append('fiscal_year=?'); p.append(a.fy)
+    if a.group: w.append('device_group LIKE ?'); p.append(f'%{a.group}%')
+    if a.no_consumables: w.append('is_consumable=0')
+    col = 'device_group, device_type' if a.by == 'type' else 'device_group'
+    if a.pivot:
+        rows = con.execute(f"SELECT device_type, device_group, SUM(CASE WHEN fiscal_year='2022-23' THEN quantity END) AS 'FY22-23', SUM(CASE WHEN fiscal_year='2023-24' THEN quantity END) AS 'FY23-24', "
+                           f"SUM(CASE WHEN fiscal_year='2024-25' THEN quantity END) AS 'FY24-25', SUM(CASE WHEN fiscal_year='2025-26' THEN quantity END) AS 'FY25-26', "
+                           f"SUM(CASE WHEN fiscal_year='2026-27' THEN quantity END) AS 'FY26-27', SUM(quantity) AS total FROM v_items WHERE {' AND '.join(w)} GROUP BY device_type ORDER BY total DESC", p).fetchall()
+    else:
+        rows = con.execute(f"SELECT {col}, SUM(quantity) AS quantity FROM v_items WHERE {' AND '.join(w)} GROUP BY {col} ORDER BY quantity DESC", p).fetchall()
+    show_rows(rows, a.csv, a.limit)
+
+
+def cmd_show(a):
+    con = connect(a.db, True)
+    c = con.execute("""SELECT c.*, fy.label fy, o.name org, cat.name cat FROM collections c JOIN fiscal_years fy USING(fy_id) JOIN organizations o USING(org_id)
+                       JOIN org_categories cat ON cat.category_id=c.category_id WHERE collection_id=?""", (a.collection_id,)).fetchone()
+    if not c: sys.exit('No such collection')
+    print(f"Collection {c['collection_id']}  FY{c['fy']}  {c['cat']}\n  {c['org']}" + (f"  [{c['site']}]" if c['site'] else '') +
+          f"\n  delivered {c['delivered_qty']:,}   source: {c['source_ref']}" + (f"\n  note: {c['notes']}" if c['notes'] else ''))
+    print('\nDeliveries'); show_rows(con.execute('SELECT delivery_id, delivery_date, date_as_recorded, quantity, date_note FROM deliveries WHERE collection_id=? ORDER BY delivery_date', (a.collection_id,)).fetchall())
+    items = con.execute('SELECT t.name device_type, g.name "group", ci.quantity, ci.source_labels FROM collection_items ci JOIN device_types t USING(device_type_id) JOIN device_groups g ON g.group_id=t.group_id WHERE collection_id=? ORDER BY quantity DESC', (a.collection_id,)).fetchall()
+    print('\nDevice breakdown'); show_rows(items)
+    if items:
+        s = sum(r['quantity'] for r in items)
+        print(f"\nitemised {s:,} vs delivered {c['delivered_qty']:,}" + ('' if s == c['delivered_qty'] else f"  (difference {s - c['delivered_qty']:+,})"))
+
+
+def cmd_add(a):
+    con = connect(a.db)
+    date_iso = parse_date(a.date)
+    org_id, alias_site, created = resolve_org(con, a.org, a.category if a.new_org else None)
+    cat = a.category or con.execute('SELECT c.name FROM organizations o JOIN org_categories c ON c.category_id=o.default_category_id WHERE org_id=?', (org_id,)).fetchone()[0]
+    cat_id = resolve_category(con, cat)
+    site = a.site or alias_site
+    items = parse_items(con, a.item)
+    if a.collection:
+        r = con.execute('SELECT collection_id FROM collections WHERE collection_id=?', (a.collection,)).fetchone()
+        if not r: sys.exit('No such collection')
+        cur = con.execute('INSERT INTO deliveries(collection_id,delivery_date,date_as_recorded,quantity,source_ref) VALUES (?,?,?,?,?)', (a.collection, date_iso, a.date, a.qty, 'ewaste.py'))
+        cid, did = a.collection, cur.lastrowid
+        for t, q in items.items():
+            con.execute('INSERT INTO collection_items VALUES (?,?,?,NULL) ON CONFLICT(collection_id,device_type_id) DO UPDATE SET quantity = quantity + excluded.quantity', (cid, t, q))
+    else:
+        cid, did = new_collection(con, fy_of(date_iso), org_id, cat_id, site, date_iso, a.qty, items, a.date, a.note)
+    if items and sum(items.values()) != a.qty:
+        print(f'  note: device items add up to {sum(items.values())} but delivery quantity is {a.qty}')
+    con.commit()
+    print(f'Added delivery {did} in collection {cid} (FY{fy_of(date_iso)}).' + ('  New organisation created.' if created else ''))
+
+
+def cmd_update_delivery(a):
+    con = connect(a.db)
+    r = con.execute('SELECT * FROM deliveries WHERE delivery_id=?', (a.delivery_id,)).fetchone()
+    if not r: sys.exit('No such delivery')
+    sets, p = [], []
+    if a.qty is not None: sets.append('quantity=?'); p.append(a.qty)
+    if a.date: d = parse_date(a.date); sets += ['delivery_date=?', 'date_as_recorded=?']; p += [d, a.date]
+    if a.note is not None: sets.append('date_note=?'); p.append(a.note)
+    if not sets: sys.exit('Nothing to update (use --qty, --date or --note)')
+    con.execute(f"UPDATE deliveries SET {', '.join(sets)} WHERE delivery_id=?", p + [a.delivery_id]); con.commit()
+    print(f'Updated delivery {a.delivery_id}.')
+
+
+def cmd_update_collection(a):
+    con = connect(a.db)
+    r = con.execute('SELECT * FROM collections WHERE collection_id=?', (a.collection_id,)).fetchone()
+    if not r: sys.exit('No such collection')
+    sets, p = [], []
+    if a.org: oid, _, _ = resolve_org(con, a.org); sets.append('org_id=?'); p.append(oid)
+    if a.category: sets.append('category_id=?'); p.append(resolve_category(con, a.category))
+    if a.site is not None: sets.append('site=?'); p.append(a.site or None)
+    if a.note is not None: sets.append('notes=?'); p.append(a.note)
+    if not sets: sys.exit('Nothing to update (use --org, --category, --site or --note)')
+    con.execute(f"UPDATE collections SET {', '.join(sets)} WHERE collection_id=?", p + [a.collection_id]); con.commit()
+    print(f'Updated collection {a.collection_id}.')
+
+
+def cmd_set_item(a):
+    con = connect(a.db)
+    if not con.execute('SELECT 1 FROM collections WHERE collection_id=?', (a.collection_id,)).fetchone(): sys.exit('No such collection')
+    for t, q in parse_items(con, a.item).items():
+        if q == 0: con.execute('DELETE FROM collection_items WHERE collection_id=? AND device_type_id=?', (a.collection_id, t))
+        else: con.execute('INSERT INTO collection_items VALUES (?,?,?,NULL) ON CONFLICT(collection_id,device_type_id) DO UPDATE SET quantity=excluded.quantity', (a.collection_id, t, q))
+    con.commit(); print('Done.'); cmd_show(argparse.Namespace(db=a.db, collection_id=a.collection_id))
+
+
+def cmd_delete(a):
+    con = connect(a.db)
+    if a.kind == 'delivery':
+        r = con.execute('SELECT collection_id, quantity, delivery_date FROM deliveries WHERE delivery_id=?', (a.id,)).fetchone()
+        if not r: sys.exit('No such delivery')
+        what = f'delivery {a.id} ({r["delivery_date"]}, {r["quantity"]} devices)'
+    else:
+        r = con.execute('SELECT delivered_qty FROM collections WHERE collection_id=?', (a.id,)).fetchone()
+        if not r: sys.exit('No such collection')
+        what = f'collection {a.id} and all its deliveries/items ({r["delivered_qty"]} devices)'
+    if not a.yes: sys.exit(f'This would delete {what}. Re-run with --yes to confirm (the change is recorded in audit_log).')
+    con.execute('DELETE FROM deliveries WHERE delivery_id=?' if a.kind == 'delivery' else 'DELETE FROM collections WHERE collection_id=?', (a.id,)); con.commit()
+    print(f'Deleted {what}.')
+
+
+def cmd_add_device_type(a):
+    con = connect(a.db)
+    g = con.execute('SELECT group_id FROM device_groups WHERE lower(name)=?', (akey(a.group),)).fetchone()
+    if not g: sys.exit('Unknown group. Groups: ' + ', '.join(r[0] for r in con.execute('SELECT name FROM device_groups ORDER BY sort_order')))
+    cur = con.execute('INSERT INTO device_types(name,group_id,is_consumable) VALUES (?,?,?)', (a.name, g[0], 1 if a.consumable else 0))
+    con.execute('INSERT OR IGNORE INTO device_aliases VALUES (?,?)', (akey(a.name), cur.lastrowid)); con.commit(); print(f"Added device type '{a.name}'.")
+
+
+def cmd_alias(a):
+    con = connect(a.db)
+    if a.kind == 'device': con.execute('INSERT OR REPLACE INTO device_aliases VALUES (?,?)', (akey(a.alias), resolve_device(con, a.target)))
+    else:
+        oid, _, _ = resolve_org(con, a.target); con.execute('INSERT OR REPLACE INTO organization_aliases VALUES (?,?,?)', (akey(a.alias), oid, a.site))
+    con.commit(); print('Alias saved.')
+
+
+def cmd_query(a):
+    con = connect(a.db, True)
+    sql = a.sql.strip().rstrip(';')
+    if not re.match(r'(?is)^\s*(select|with|pragma\s+table_info)\b', sql): sys.exit('query only runs SELECT statements (use the other commands to change data).')
+    try: rows = con.execute(sql).fetchall()
+    except sqlite3.Error as e: sys.exit(f'SQL error: {e}')
+    show_rows(rows, a.csv, a.limit)
+
+
+def cmd_quality(a):
+    con = connect(a.db, True)
+    w, p = ['1=1'], []
+    if a.severity: w.append('severity=?'); p.append(a.severity)
+    if a.fy: w.append('fy_label=?'); p.append(a.fy)
+    for r in con.execute(f"SELECT issue_id, severity, topic, fy_label, detail FROM data_quality_log WHERE {' AND '.join(w)} ORDER BY CASE severity WHEN 'action' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, issue_id", p):
+        print(f"#{r['issue_id']:<3} [{r['severity']:<7}] {r['topic']}{' / FY' + r['fy_label'] if r['fy_label'] else ''}\n      {r['detail']}")
+
+
+def cmd_check(a):
+    con = connect(a.db, True); problems = 0
+    def rep(title, rows):
+        nonlocal problems
+        print(f'{"OK " if not rows else "!! "} {title}' + ('' if not rows else f'  ({len(rows)})'))
+        for r in rows[:15]: print('      ', dict(r)); problems += 1 if rows else 0
+    rep('every collection has a delivery', con.execute('SELECT collection_id FROM collections WHERE collection_id NOT IN (SELECT collection_id FROM deliveries)').fetchall())
+    rep('delivery dates fall inside their fiscal year', con.execute("""SELECT d.delivery_id, d.delivery_date, fy.label FROM deliveries d JOIN collections c USING(collection_id) JOIN fiscal_years fy USING(fy_id)
+                                                                      WHERE d.delivery_date IS NOT NULL AND d.delivery_date NOT BETWEEN fy.start_date AND fy.end_date""").fetchall())
+    rep('delivered_qty equals sum of deliveries', con.execute('SELECT c.collection_id FROM collections c WHERE delivered_qty <> (SELECT COALESCE(SUM(quantity),0) FROM deliveries WHERE collection_id=c.collection_id)').fetchall())
+    rep('dated deliveries are present after FY2022-23', con.execute("SELECT delivery_id FROM v_deliveries WHERE delivery_date IS NULL AND fiscal_year <> '2022-23'").fetchall())
+    var = con.execute('SELECT fiscal_year, organization, site, delivered_qty, itemised_qty, variance FROM v_collection_check WHERE itemised_qty > 0 AND variance <> 0').fetchall()
+    print(f'{"OK " if not var else "?? "} device breakdown equals delivered quantity' + ('' if not var else f'  ({len(var)} collections differ - known source issues, see `quality`)'))
+    for r in var[:a.limit]: print('      ', dict(r))
+    nobd = con.execute('SELECT COUNT(*) FROM collections c WHERE NOT EXISTS (SELECT 1 FROM collection_items WHERE collection_id=c.collection_id)').fetchone()[0]
+    print(f'..  {nobd} collections have no device breakdown yet')
+    rep('no duplicate deliveries (same org, date, quantity)', con.execute("""SELECT organization, delivery_date, quantity, COUNT(*) n FROM v_deliveries WHERE delivery_date IS NOT NULL GROUP BY 1,2,3 HAVING n>1""").fetchall())
+    print('\nReconciliation to the printed Grand Summary (non-zero differences only):')
+    show_rows(con.execute('SELECT * FROM v_reconciliation WHERE difference <> 0').fetchall())
+
+
+def cmd_export(a):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    con = connect(a.db, True); wb = openpyxl.Workbook(); wb.remove(wb.active)
+    sheets = [('Deliveries', 'SELECT delivery_id, collection_id, fiscal_year, delivery_date, month, fiscal_quarter, category, organization, site, quantity, date_as_recorded, date_note FROM v_deliveries ORDER BY COALESCE(delivery_date,\'0\'), delivery_id'),
+              ('Device_Items', 'SELECT collection_id, fiscal_year, category, organization, site, device_group, device_type, is_consumable, quantity FROM v_items ORDER BY fiscal_year, organization'),
+              ('FY_Summary', 'SELECT * FROM v_fy_summary'), ('FY_by_Category', 'SELECT * FROM v_fy_category'),
+              ('Device_by_FY', 'SELECT * FROM v_device_fy ORDER BY device_group, device_type, fiscal_year'), ('Monthly', 'SELECT * FROM v_monthly ORDER BY month'),
+              ('Organizations', 'SELECT * FROM v_org_totals ORDER BY devices_delivered DESC'), ('Reconciliation', 'SELECT * FROM v_reconciliation'),
+              ('Data_Quality', 'SELECT issue_id, severity, topic, fy_label, detail, source_ref FROM data_quality_log ORDER BY issue_id')]
+    for name, sql in sheets:
+        ws = wb.create_sheet(name); rows = con.execute(sql).fetchall()
+        if not rows: continue
+        cols = rows[0].keys(); ws.append(list(cols))
+        for r in rows: ws.append(list(r))
+        for c in range(1, len(cols) + 1):
+            h = ws.cell(1, c); h.font = Font(bold=True, color='FFFFFF'); h.fill = PatternFill('solid', fgColor='1F4E5F'); h.alignment = Alignment(vertical='center')
+            ws.column_dimensions[get_column_letter(c)].width = min(60, max(10, max(len(str(ws.cell(i, c).value or '')) for i in range(1, min(ws.max_row, 80) + 1)) + 2))
+        ws.freeze_panes = 'A2'; ws.auto_filter.ref = ws.dimensions
+    wb.save(a.file); print(f'Wrote {a.file}')
+
+
+def template_device_columns(con):
+    # the device types most used in the data come first, then the rest alphabetically
+    return [r[0] for r in con.execute("""SELECT t.name FROM device_types t LEFT JOIN collection_items ci USING(device_type_id) WHERE t.name <> 'Other / Unmapped'
+                                          GROUP BY t.device_type_id ORDER BY COUNT(ci.collection_id) DESC, t.name""")]
+
+
+def cmd_template(a):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.utils import get_column_letter
+    con = connect(a.db, True); wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'NewDeliveries'
+    devs = template_device_columns(con)
+    head = ['delivery_date', 'organization', 'category', 'site', 'quantity', 'notes'] + devs
+    ws.append(head)
+    ws.append(['2026-11-26', 'ICT Authority', '', '', 80, 'EXAMPLE - delete this row', 30, 30, 20])
+    for c, h in enumerate(head, 1):
+        x = ws.cell(1, c); x.font = Font(bold=True, color='FFFFFF'); x.fill = PatternFill('solid', fgColor='1F4E5F' if c <= 6 else '4A7C59'); x.alignment = Alignment(wrap_text=True, vertical='center')
+        ws.column_dimensions[get_column_letter(c)].width = 16 if c > 6 else (34 if c == 2 else 14)
+    ws.row_dimensions[1].height = 48; ws.freeze_panes = 'C2'
+    lists = wb.create_sheet('Lists')
+    cats = [r[0] for r in con.execute('SELECT name FROM org_categories ORDER BY sort_order')]
+    orgs = [r[0] for r in con.execute('SELECT name FROM organizations ORDER BY name')]
+    for i, v in enumerate(cats, 1): lists.cell(i, 1, v)
+    for i, v in enumerate(orgs, 1): lists.cell(i, 2, v)
+    lists.cell(1, 4, 'category'); lists.cell(1, 5, 'organization')
+    lists.column_dimensions['B'].width = 60
+    dv = DataValidation(type='list', formula1=f'=Lists!$A$1:$A${len(cats)}', allow_blank=True); ws.add_data_validation(dv); dv.add('C2:C500')
+    dv2 = DataValidation(type='list', formula1=f'=Lists!$B$1:$B${len(orgs)}', allow_blank=True, showErrorMessage=False); ws.add_data_validation(dv2); dv2.add('B2:B500')
+    info = wb.create_sheet('Instructions', 0)
+    for line in ['E-WASTE DELIVERIES - ENTRY SHEET', '',
+                 '1. One row per delivery (use the NewDeliveries sheet). Delete the example row.',
+                 '2. delivery_date as YYYY-MM-DD (or dd/mm/yyyy). The fiscal year is worked out from the date (July-June).',
+                 '3. organization: pick from the drop-down (Lists sheet) - the usual spellings are also recognised. Brand-new organisations need a category.',
+                 '4. category: leave blank for existing organisations (their usual category is used) or choose one.',
+                 '5. quantity = total devices delivered. Device columns (green) are optional counts by device type; they should add up to quantity.',
+                 '6. Check first (dry run):   python3 ewaste.py import-xlsx <this file>',
+                 '   Apply to the database:   python3 ewaste.py import-xlsx <this file> --commit']:
+        info.append([line])
+    info['A1'].font = Font(bold=True, size=14); info.column_dimensions['A'].width = 120
+    wb.save(a.file); print(f'Wrote {a.file}  ({len(devs)} device columns)')
+
+
+def cmd_import(a):
+    import openpyxl
+    con = connect(a.db); wb = openpyxl.load_workbook(a.file, data_only=True)
+    ws = wb['NewDeliveries'] if 'NewDeliveries' in wb.sheetnames else wb.worksheets[0]
+    head = [str(c.value).strip() if c.value is not None else '' for c in ws[1]]
+    need = {'delivery_date', 'organization', 'quantity'}
+    if not need <= set(head): sys.exit(f'Missing columns: {need - set(head)}')
+    dev_cols = {i: h for i, h in enumerate(head) if h and h not in ('delivery_date', 'organization', 'category', 'site', 'quantity', 'notes')}
+    plans, errors = [], []
+    for n, row in enumerate(ws.iter_rows(min_row=2, values_only=True), 2):
+        g = lambda k: row[head.index(k)] if k in head else None
+        if all(v in (None, '') for v in row): continue
+        if str(g('notes') or '').upper().startswith('EXAMPLE'): continue
+        try:
+            d = g('delivery_date'); d = d.date().isoformat() if hasattr(d, 'date') else parse_date(str(d))
+            qty = int(g('quantity')); org = str(g('organization')).strip(); cat = (str(g('category')).strip() if g('category') else None)
+            items = {}
+            for i, h in dev_cols.items():
+                v = row[i]
+                if v not in (None, '', 0):
+                    did = resolve_device(con, h); items[did] = items.get(did, 0) + int(v)
+            exists = con.execute('SELECT 1 FROM organization_aliases WHERE alias=? UNION SELECT 1 FROM organizations WHERE lower(name)=?', (akey(org), akey(org))).fetchone()
+            if not exists and not cat: raise SystemExit(f"row {n}: new organisation '{org}' needs a category")
+            plans.append((n, d, org, cat, g('site'), qty, items, g('notes'), bool(exists)))
+        except SystemExit as e: errors.append(f'row {n}: {e}')
+        except Exception as e: errors.append(f'row {n}: {e}')
+    for n, d, org, cat, site, qty, items, note, exists in plans:
+        s = sum(items.values()); flag = '' if not items or s == qty else f'  [!] items add to {s}, quantity {qty}'
+        print(f"row {n}: {d} (FY{fy_of(d)})  {org}{'' if exists else '  (NEW organisation, ' + str(cat) + ')'}  qty {qty}  {len(items)} device types{flag}")
+    for e in errors: print('ERROR', e)
+    if errors: sys.exit(f'{len(errors)} problem(s) - nothing was written.')
+    if not a.commit: print(f'\nDry run OK: {len(plans)} deliveries ready. Re-run with --commit to write them.'); return
+    for n, d, org, cat, site, qty, items, note, exists in plans:
+        oid, alias_site, _ = resolve_org(con, org, cat if not exists else None)
+        cname = cat or con.execute('SELECT c.name FROM organizations o JOIN org_categories c ON c.category_id=o.default_category_id WHERE org_id=?', (oid,)).fetchone()[0]
+        new_collection(con, fy_of(d), oid, resolve_category(con, cname), (site or alias_site), d, qty, items, d, note, f'import:{os.path.basename(a.file)}!{n}')
+    con.commit(); print(f'\nImported {len(plans)} deliveries.')
+
+
+def main():
+    p = argparse.ArgumentParser(description='E-waste collection database tool', formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    p.add_argument('--db', default=DEFAULT_DB)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    def S(name, fn, help, csv_=True, limit=True):
+        s = sub.add_parser(name, help=help); s.set_defaults(fn=fn)
+        if csv_: s.add_argument('--csv', action='store_true', help='print as CSV')
+        if limit: s.add_argument('--limit', type=int, default=60, help='max rows to print (0 = all)')
+        return s
+    s = S('summary', cmd_summary, 'totals per fiscal year / category / month'); s.add_argument('--by', choices=['year', 'category', 'month'], default='year')
+    s = S('deliveries', cmd_deliveries, 'list deliveries'); [s.add_argument(f'--{x}') for x in ('fy', 'org', 'category', 'since', 'until')]
+    s = S('orgs', cmd_orgs, 'organisations with totals'); s.add_argument('--search')
+    s = S('devices', cmd_devices, 'device-type totals'); s.add_argument('--fy'); s.add_argument('--group'); s.add_argument('--by', choices=['type', 'group'], default='type')
+    s.add_argument('--no-consumables', action='store_true', help='exclude toners, batteries, media, cables'); s.add_argument('--pivot', action='store_true', help='one column per fiscal year')
+    s = S('show', cmd_show, 'show one collection', False, False); s.add_argument('collection_id', type=int)
+    s = S('add', cmd_add, 'add a delivery (creates a collection unless --collection is given)', False, False)
+    s.add_argument('--date', required=True); s.add_argument('--org', required=True); s.add_argument('--qty', required=True, type=int)
+    s.add_argument('--category'); s.add_argument('--site'); s.add_argument('--item', action='append', help='"Device type=count" (repeatable)'); s.add_argument('--note')
+    s.add_argument('--new-org', action='store_true', help='create the organisation if unknown (needs --category)'); s.add_argument('--collection', type=int, help='attach as another delivery of this collection')
+    s = S('update-delivery', cmd_update_delivery, 'change a delivery date / quantity', False, False); s.add_argument('delivery_id', type=int); s.add_argument('--qty', type=int); s.add_argument('--date'); s.add_argument('--note')
+    s = S('update-collection', cmd_update_collection, 'change organisation / category / site of a collection', False, False); s.add_argument('collection_id', type=int)
+    s.add_argument('--org'); s.add_argument('--category'); s.add_argument('--site'); s.add_argument('--note')
+    s = S('set-item', cmd_set_item, 'set device-type counts on a collection (0 removes)', False, False); s.add_argument('collection_id', type=int); s.add_argument('--item', action='append', required=True)
+    s = S('delete', cmd_delete, 'delete a delivery or a whole collection', False, False); s.add_argument('kind', choices=['delivery', 'collection']); s.add_argument('id', type=int); s.add_argument('--yes', action='store_true')
+    s = S('add-device-type', cmd_add_device_type, 'add a new standard device type', False, False); s.add_argument('name'); s.add_argument('group'); s.add_argument('--consumable', action='store_true')
+    s = S('alias', cmd_alias, 'teach the database a new spelling', False, False); s.add_argument('kind', choices=['device', 'org']); s.add_argument('alias'); s.add_argument('target'); s.add_argument('--site')
+    s = S('query', cmd_query, 'run a read-only SQL SELECT'); s.add_argument('sql')
+    s = S('quality', cmd_quality, 'show the data-quality log', False, False); s.add_argument('--severity', choices=['action', 'warning', 'info']); s.add_argument('--fy')
+    s = S('check', cmd_check, 'run integrity checks', False, True)
+    s = S('export-xlsx', cmd_export, 'export key tables/views to Excel', False, False); s.add_argument('file')
+    s = S('template', cmd_template, 'create a blank Excel entry sheet for new deliveries', False, False); s.add_argument('file', nargs='?', default='new_deliveries_template.xlsx')
+    s = S('import-xlsx', cmd_import, 'load deliveries from the entry sheet', False, False); s.add_argument('file'); s.add_argument('--commit', action='store_true')
+    a = p.parse_args()
+    if getattr(a, 'limit', None) == 0: a.limit = None
+    a.fn(a)
+
+
+if __name__ == '__main__':
+    main()
