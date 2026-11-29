@@ -90,7 +90,7 @@ python3 ewaste.py quality    # the data-quality log
 
 ## The web app
 
-`app.py` is a website on top of the same database: an overview dashboard, searchable deliveries and organisations, forms to add, import, correct and delete deliveries, the checks and change history, and Excel export. It uses the same functions as `ewaste.py`, so every change is validated the same way and recorded in `audit_log`.
+`app.py` is a website on top of the same database: an overview dashboard, searchable deliveries and organisations, a page to add deliveries from the Excel entry sheet, the checks and change history, and Excel export. It uses the same functions as `ewaste.py`, so every change is validated the same way and recorded in `audit_log`.
 
 ```
 pip install -r requirements.txt
@@ -100,7 +100,7 @@ python -m streamlit run app.py        # or double-click run_app.bat
 It opens at http://localhost:8501. Other people on the same network open the **Network URL** it prints (for example http://192.168.100.2:8501). Allow Python through Windows Firewall when asked. The site works only while that window is open on this computer.
 
 - **Passwords.** Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set `edit_password` (for the Manage pages and the database download) and, if you want, `view_password` (for the whole site). Without them anyone who can reach the address can view and edit. Restart the app after changing them.
-- **Backups.** Before changes the app copies the database into `backups/`: before every import and delete, and otherwise at most once an hour. It keeps the latest 60.
+- **Backups.** Before changes the app copies the database into `backups/`: before every import, and otherwise at most once an hour. It keeps the latest 60.
 - **Don't expose it to the internet directly.** It is meant for the office network. To reach it from outside, put it behind a VPN or a login service rather than opening the port on the router.
 
 ## The analysis notebook

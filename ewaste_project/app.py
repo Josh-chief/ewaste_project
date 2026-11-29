@@ -11,7 +11,7 @@ Optional passwords (environment variables, or .streamlit/secrets.toml):
     EWASTE_EDIT_PASSWORD / edit_password   - needed for the Manage pages
 The database path follows ewaste.py: ewaste.db next to this file, or $EWASTE_DB.
 """
-import argparse, contextlib, datetime as dt, glob, hmac, io, os, sqlite3, sys, tempfile
+import argparse, contextlib, datetime as dt, glob, hmac, html, io, os, re, sqlite3, sys, tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -26,15 +26,21 @@ DB = ew.DEFAULT_DB
 BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DB)), "backups")
 KEEP_BACKUPS = 60
 
-st.set_page_config(page_title="E-waste collections", page_icon="♻️", layout="wide")
+st.set_page_config(page_title="E-waste collections · ICT Authority", page_icon="♻️", layout="wide")
 
 # ------------------------------------------------------------------ colours
 # Fixed categorical order (validated for colour-blind separation); colour follows the entity.
-DARK = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
+# A theme fixed in config.toml wins; otherwise follow the viewer's browser setting.
+DARK = (st.get_option("theme.base") or getattr(getattr(st.context, "theme", None), "type", None)) == "dark"
 SERIES = (["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"] if DARK else
           ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"])
-SURFACE = "#0e1117" if DARK else "#ffffff"
-GRID = "#2a2f3a" if DARK else "#e8e8e8"
+# Cards are a light grey wash over the page, so they work in either theme; SURFACE is the
+# resulting card colour, used for the 2px gaps between chart marks.
+SURFACE = "#16191e" if DARK else "#f6f6f6"
+GRID = "#2a2f3a" if DARK else "#e3e3e3"
+TEXT = "#fafafa" if DARK else "#31333f"         # Streamlit's own text colours
+MUTED = "#9ea3ad" if DARK else "#5f6570"
+OTHER = "#6b7079" if DARK else "#b4b8bf"       # "Smaller types" - neutral, never a series hue
 PARTIAL = "#1757ac" if DARK else "#9dc8f7"
 # sequential blue ramp: low values recede toward the surface, high values are strongest
 BLUES = (["#1a2233", "#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#6aabf1", "#b6d5f8"] if DARK else
@@ -130,23 +136,176 @@ def flash(ok, out):
 
 
 # ------------------------------------------------------------------ chart helpers
-def style(fig, height=340, legend=True):
-    fig.update_layout(height=height, margin=dict(l=4, r=4, t=8, b=4), bargap=0.3, barcornerradius=4,
-                      showlegend=legend, legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, title=None),
-                      hoverlabel=dict(namelength=-1), xaxis_title=None, yaxis_title=None)
-    fig.update_xaxes(showgrid=False, linecolor=GRID)
-    fig.update_yaxes(gridcolor=GRID, zeroline=False, tickformat=",")
+APP_CSS = """<style>
+/* ---------- readable type. Streamlit sizes everything in rem, so the root size scales the whole app;
+   the rules after it lift the bits Streamlit draws smaller than body text. */
+html {font-size: 18px !important;}
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {font-size: .95rem !important;
+  color: inherit !important; opacity: .78;}
+[data-testid="stWidgetLabel"] p {font-size: 1rem !important; font-weight: 500;}
+[data-baseweb="tab"] p {font-size: 1rem !important;}
+[data-testid="stExpander"] summary p {font-size: 1rem !important;}
+/* ---------- sidebar */
+@media (min-width: 641px) {
+  section[data-testid="stSidebar"] {width: 310px !important; min-width: 310px !important;}
+}
+[data-testid="stSidebarUserContent"] {padding-top: .25rem;}
+[data-testid="stSidebarHeader"] {height: 2.75rem; min-height: 2.75rem;}
+.sb-brand {display: flex; align-items: center; gap: 12px; padding: 0 6px 18px; margin-bottom: 4px;
+  border-bottom: 1px solid rgba(128,128,128,.2);}
+.sb-mark {flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(140deg, #00b894, #008a6a); box-shadow: 0 6px 16px rgba(0,150,110,.28);}
+.sb-mark span {font-family: "Material Symbols Rounded"; font-size: 26px; line-height: 1; font-weight: 400;}
+.sb-name {font-size: 1.2rem; font-weight: 700; line-height: 1.15; letter-spacing: -.01em;}
+.sb-tag {font-size: .9rem; opacity: .75;}
+.sb-section {font-size: .8rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; opacity: .7;
+  margin: 14px 12px 4px;}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] {padding: .55rem .8rem; border-radius: 10px;
+  gap: .75rem; min-height: 2.6rem; transition: background-color .15s ease;}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"]:hover {background: rgba(128,128,128,.14);}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] p {font-size: 1.05rem !important; font-weight: 500;}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] [data-testid="stIconMaterial"] {font-size: 1.35rem; opacity: .85;}
+.st-key-nav_current [data-testid="stPageLink-NavLink"],
+.st-key-nav_current [data-testid="stPageLink-NavLink"]:hover {
+  background: rgba(0,168,136,.16) !important; box-shadow: inset 3px 0 0 #00a888;}
+.st-key-nav_current [data-testid="stPageLink-NavLink"] p {font-weight: 650;}
+.st-key-nav_current [data-testid="stPageLink-NavLink"] [data-testid="stIconMaterial"] {color: #00a888; opacity: 1;}
+.sb-card {background: rgba(128,128,128,.07); border: 1px solid rgba(128,128,128,.2); border-radius: 12px;
+  padding: 4px 14px; margin: 0 2px;}
+.sb-row {display: flex; flex-direction: column; gap: 1px; padding: 10px 0;
+  border-bottom: 1px solid rgba(128,128,128,.15);}
+.sb-row:last-child {border-bottom: 0;}
+.sb-k {font-size: .95rem; opacity: .8;}
+.sb-v {font-size: 1.15rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap;}
+.sb-v small {font-size: .85rem; font-weight: 400; opacity: .75; margin-left: 4px;}
+.sb-foot {font-size: .9rem; line-height: 1.6; opacity: .8; margin: 22px 6px 8px; padding-top: 14px;
+  border-top: 1px solid rgba(128,128,128,.2);}
+.sb-foot code {font-size: .85rem;}
+.sb-dot {display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px;}
+.sb-dot.ok {background: #00a888;}
+.sb-dot.open {background: #d28e05;}
+.st-key-theme_sync_box {display: none;}
+
+/* ---------- cards and figures */
+div[class*="st-key-card_"] {background: rgba(128,128,128,.07); border: 1px solid rgba(128,128,128,.22);
+  border-radius: 12px; padding: 18px 20px 12px;}
+.ew-label {font-size: .95rem; opacity: .8; margin-bottom: 2px;}
+.ew-hero {font-size: clamp(3rem, 7vw, 4.6rem); font-weight: 500; line-height: 1.05; letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums; margin: 6px 0 8px;}
+.ew-sub {font-size: .95rem; line-height: 1.5; opacity: .8;}
+.ew-head {margin: 0 0 1.1rem;}
+.ew-kicker {font-size: .85rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #00a888;
+  margin-bottom: .35rem;}
+h1.ew-h1 {font-size: clamp(1.9rem, 3.6vw, 2.75rem); font-weight: 700; line-height: 1.15; letter-spacing: -.02em;
+  margin: 0; padding: 0;}
+h1.ew-h1 span {color: #00a888; white-space: nowrap;}
+.ew-lede {font-size: 1.05rem; opacity: .78; margin: .5rem 0 0;}
+.ew-title {font-size: 1.2rem; font-weight: 650; margin: 0 0 4px;}
+.ew-tiles {display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin: 2px 0 6px;}
+.ew-tile {background: rgba(128,128,128,.07); border: 1px solid rgba(128,128,128,.22); border-radius: 12px; padding: 16px 18px;}
+.ew-value {font-size: 2rem; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; margin: 4px 0 6px;}
+.ew-legend {display: grid; grid-template-columns: 12px 1fr auto; gap: 7px 10px; align-items: center; font-size: .95rem;}
+.ew-sw {width: 12px; height: 12px; border-radius: 2px;}
+.ew-pct {font-weight: 600; text-align: right; font-variant-numeric: tabular-nums;}
+.ew-story {font-weight: 500; line-height: 1.55; margin: 6px 0 10px;}
+.ew-split {font-size: .95rem; line-height: 1.5; margin-top: 10px; padding: 8px 12px; border-radius: 8px;
+  background: rgba(0,168,136,.1); border-left: 3px solid #00a888;}
+.st-key-card_notes {border-left: 4px solid #d28e05 !important;}
+.ew-notes-h {display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 1.05rem; margin-bottom: 4px;}
+.ew-notes-h span {font-family: "Material Symbols Rounded"; font-size: 1.3rem; color: #d28e05; font-weight: 400;}
+.ew-notes {margin: 0 0 4px 1.1rem; padding: 0; font-size: .95rem; line-height: 1.55;}
+.ew-notes li {margin: 2px 0;}
+/* the monthly grid needs ~640px to show every number; narrower screens scroll it sideways */
+.st-key-card_month [data-testid="stPlotlyChart"] {overflow-x: auto; -webkit-overflow-scrolling: touch;}
+.st-key-card_month [data-testid="stPlotlyChart"] > div {min-width: 640px;}
+
+/* ---------- phones */
+@media (max-width: 640px) {
+  html {font-size: 17px !important;}
+  [data-testid="stMainBlockContainer"] {padding: 3.25rem .85rem 3rem;}
+  h1 {font-size: 1.8rem !important; padding-bottom: .25rem !important;}
+  div[class*="st-key-card_"] {padding: 14px 12px 8px; border-radius: 10px;}
+  .ew-hero {font-size: 3.1rem;}
+  .ew-tiles {grid-template-columns: 1fr 1fr; gap: 8px;}
+  .ew-tile {padding: 12px 12px 14px; border-radius: 10px;}
+  .ew-tile:last-child:nth-child(odd) {grid-column: 1 / -1;}
+  .ew-value {font-size: 1.6rem;}
+  .ew-label, .ew-sub {font-size: .9rem;}
+  [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] {min-height: 2.9rem;}
+  .modebar-container {display: none !important;}   /* chart toolbar covers legends on small screens */
+}
+/* ---------- tablets and small laptops */
+@media (min-width: 641px) and (max-width: 1100px) {
+  [data-testid="stMainBlockContainer"] {padding-left: 1.5rem; padding-right: 1.5rem;}
+}
+</style>"""
+
+
+def html_block(s):
+    st.markdown(s, unsafe_allow_html=True)
+
+
+def card(key):
+    """A rounded panel (styled by CSS through its key)."""
+    return st.container(key="card_" + re.sub(r"\W+", "_", key.lower()))
+
+
+CHART_FONT = 15   # px; Plotly's default of 12 is hard to read
+
+
+def style(fig, height=340, legend=True, bargap=0.3):
+    fig.update_layout(height=height, margin=dict(l=4, r=4, t=8, b=4), bargap=bargap, barcornerradius=4,
+                      font=dict(size=CHART_FONT), showlegend=legend,
+                      legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, title=None, font=dict(size=CHART_FONT)),
+                      hoverlabel=dict(namelength=-1, font=dict(size=CHART_FONT)), xaxis_title=None, yaxis_title=None,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    fig.update_xaxes(showgrid=False, linecolor=GRID, tickfont=dict(size=CHART_FONT - 1))
+    fig.update_yaxes(gridcolor=GRID, zeroline=False, tickformat=",", tickfont=dict(size=CHART_FONT - 1))
     return fig
 
 
-def chart(title, fig, data=None, caption=None):
-    st.markdown(f"**{title}**")
-    if caption:
-        st.caption(caption)
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
-    if data is not None:
-        with st.expander("Show table"):
-            st.dataframe(data, hide_index=True, width="stretch")
+def chart(title, fig, data=None, caption=None, key=None):
+    with card(key or title):
+        html_block(f'<p class="ew-title">{html.escape(title)}</p>')
+        if caption:
+            st.caption(caption)
+        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        if data is not None:
+            with st.expander("Show table"):
+                st.dataframe(data, hide_index=True, width="stretch")
+
+
+def legend_html(rows, note=None):
+    """rows: (name, colour, percent). Text stays in the text colour; the swatch carries identity."""
+    cells = "".join(f'<span class="ew-sw" style="background:{c}"></span><span>{html.escape(n)}</span>'
+                    f'<span class="ew-pct">{p:.1f}%</span>' for n, c, p in rows)
+    extra = f'<div class="ew-sub" style="margin-top:12px">{html.escape(note)}</div>' if note else ""
+    return f'<div style="padding-bottom:12px"><div class="ew-legend">{cells}</div>{extra}</div>'
+
+
+def share_donut(s, cmap, center, sub, key, height=190):
+    """Donut of devices by organisation type, with a legend beside it. Types under 1% fold into 'Smaller types'."""
+    s = s[s > 0].sort_values(ascending=False)
+    pct = 100 * s / s.sum()
+    note = None
+    small = s[pct < 1]
+    if len(small) >= 2:
+        note = "Smaller types: " + ", ".join(f"{k} {int(v):,}" for k, v in small.items())
+        s = pd.concat([s[pct >= 1], pd.Series({"Smaller types": small.sum()})])
+        pct = 100 * s / s.sum()
+    colors = [cmap.get(k, OTHER) for k in s.index]
+    fig = go.Figure(go.Pie(labels=list(s.index), values=list(s.values), hole=0.7, sort=False, direction="clockwise",
+                           marker=dict(colors=colors, line=dict(color=SURFACE, width=2)), textinfo="none",
+                           hovertemplate="%{label}<br>%{value:,} devices · %{percent:.1%}<extra></extra>"))
+    fig.update_layout(hoverlabel=dict(font=dict(size=CHART_FONT)))
+    fig.update_layout(height=height, margin=dict(l=0, r=0, t=0, b=0), showlegend=False,
+                      paper_bgcolor="rgba(0,0,0,0)",
+                      annotations=[dict(text=center, x=0.5, y=0.56, showarrow=False, font=dict(size=24, color=TEXT)),
+                                   dict(text=sub, x=0.5, y=0.41, showarrow=False, font=dict(size=14, color=MUTED))])
+    a, b = st.columns([1, 1.4], vertical_alignment="center")
+    a.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
+    with b:
+        html_block(legend_html(zip(s.index, colors, pct), note))
 
 
 def category_colors():
@@ -161,12 +320,172 @@ def fy_cutoff(start, last):
     return pd.Timestamp(y, last.month, day)
 
 
+def day_mon(t):
+    return f"{t.day} {t:%b}"
+
+
+def short_fy(f):
+    """'2024-25' -> 'FY24-25'"""
+    return f"FY{f[2:4]}-{f[-2:]}"
+
+
+def plural(category):
+    return {"Private Sector": "Private-sector organisations"}.get(category, category + "s")
+
+
+def pct_change(v, base):
+    return f"{100 * (v - base) / base:+.1f}%" if base else "n/a"
+
+
+def num(x):
+    return f"{x:,.0f}" if float(x).is_integer() else f"{x:,.1f}"
+
+
+LARGE = 1000   # a single delivery this big is an outlier: most are under 100 devices
+
+
+def data_notes():
+    """Known gaps and differences in the data, shown on the overview rather than only on the Checks page."""
+    notes = []
+    for r in Q("SELECT fiscal_year, COUNT(*) n FROM v_deliveries WHERE delivery_date IS NULL GROUP BY 1").itertuples():
+        notes.append(f"<b>FY{r.fiscal_year} has no delivery dates</b> ({r.n} deliveries), so it is left out of the "
+                     "like-for-like, cumulative, monthly and seasonal views.")
+    mm = Q("""SELECT COUNT(*) n, IFNULL(SUM(ABS(diff)), 0) a FROM (
+                SELECT c.delivered_qty - SUM(ci.quantity) diff FROM collections c
+                JOIN collection_items ci USING(collection_id) GROUP BY c.collection_id HAVING diff != 0)""").iloc[0]
+    if mm.n:
+        notes.append(f"<b>{int(mm.n)} collections</b> have device breakdowns that don't add up to their delivered totals "
+                     f"({int(mm.a):,} items in all), so device-type figures differ slightly from totals.")
+    rec = int(Q("SELECT COUNT(*) FROM v_reconciliation WHERE difference != 0").iloc[0, 0])
+    if rec:
+        notes.append(f"<b>{rec} year-and-type totals</b> differ from the printed Grand Summary.")
+    multi = int(Q("SELECT COUNT(*) FROM (SELECT organization FROM v_deliveries GROUP BY 1 HAVING COUNT(DISTINCT category) > 1)").iloc[0, 0])
+    if multi:
+        notes.append(f"<b>{multi} organisations</b> are recorded under more than one organisation type, which shifts the type shares.")
+    if not notes:
+        return
+    with card("notes"):
+        html_block('<div class="ew-notes-h"><span class="material-symbols-rounded">info</span>Data notes</div><ul class="ew-notes">'
+                   + "".join(f"<li>{n}</li>" for n in notes) + "</ul>")
+        st.page_link(PAGES["Records"][0], label="See the details in Checks & history", icon=":material/arrow_forward:")
+
+
+def org_flow(summ, last, row):
+    """New, returning and lapsed organisations per fiscal year, plus who to follow up."""
+    og = Q("SELECT fiscal_year, organization, category, SUM(quantity) q, MAX(delivery_date) last FROM v_deliveries GROUP BY 1, 2")
+    years = list(summ.fiscal_year)
+    sets = {f: set(og[og.fiscal_year == f].organization) for f in years}
+    rows, seen = [], set()
+    for i, f in enumerate(years):
+        s = sets[f]
+        lapsed = sets[years[i - 1]] - s if i else set()
+        rows.append({"fy": f, "Returning": len(s & seen), "New": len(s - seen), "Lapsed": -len(lapsed)})
+        seen |= s
+    fl = pd.DataFrame(rows)
+    partial = {f: not row.loc[f, "is_complete"] for f in years}
+    xl = {f: short_fy(f) + (f"<br>to {day_mon(last)}" if partial[f] else "") for f in years}
+    fl["x"] = fl.fy.map(xl)
+
+    c1, c2 = st.columns([5, 4])
+    with c1, card("flow"):
+        html_block('<p class="ew-title">Organisations each year: new, returning and lapsed</p>')
+        st.caption("Returning = delivered in an earlier year too. Lapsed = delivered the year before but not this year "
+                   "(for the current year: not yet).")
+        colors = {"Returning": BLUES[5], "New": BLUES[2], "Lapsed": OTHER}
+        fig = go.Figure()
+        for k in ["Returning", "New", "Lapsed"]:
+            fig.add_bar(x=fl.x, y=fl[k], name=k, marker=dict(color=colors[k], line=dict(color=SURFACE, width=2)),
+                        customdata=fl[k].abs(), hovertemplate=f"{k}: %{{customdata}} organisations<extra></extra>")
+        fig.update_layout(barmode="relative", hovermode="x unified")
+        style(fig, 360, bargap=0.45)
+        fig.update_yaxes(zeroline=True, zerolinecolor=MUTED, zerolinewidth=1)
+        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        once = int((og.groupby("organization").fiscal_year.nunique() == 1).sum())
+        n_all = og.organization.nunique()
+        full = [f for f in years if not partial[f]]
+        story = f"{once} of {n_all} organisations have delivered in only one year."
+        if len(full) >= 2:
+            a, b = full[-2], full[-1]
+            story += f" {len(sets[a] & sets[b])} of the {len(sets[a])} that delivered in FY{a} came back in FY{b}."
+            tot = og.groupby(["fiscal_year", "organization"]).q.sum()
+            t5 = {f: 100 * tot[f].nlargest(5).sum() / tot[f].sum() for f in (years[0], b)}
+            if years[0] != b:
+                story += (f" The five biggest suppliers gave {t5[b]:.0f}% of FY{b} devices, down from {t5[years[0]]:.0f}% "
+                          f"in FY{years[0]}: the base is broadening.")
+        html_block(f'<div class="ew-story">{html.escape(story)}</div>')
+        with st.expander("Show table"):
+            st.dataframe(fl.assign(Lapsed=fl.Lapsed.abs(), fy="FY" + fl.fy)[["fy", "Returning", "New", "Lapsed"]]
+                         .rename(columns={"fy": "Fiscal year"}), hide_index=True, width="stretch")
+
+    with c2, card("follow"):
+        # compare the current year with the last one; if the latest year is complete, compare the last two
+        a, b = (years[-2], years[-1]) if len(years) > 1 else (None, None)
+        if a is None:
+            return
+        gone = og[(og.fiscal_year == a) & og.organization.isin(sets[a] - sets[b])].sort_values("q", ascending=False)
+        when = "yet " if partial[b] else ""
+        html_block(f'<p class="ew-title">To follow up: delivered in FY{a}, not {when}in FY{b}</p>')
+        st.caption(f"{len(gone)} organisations, {int(gone.q.sum()):,} devices between them in FY{a}. Largest first.")
+        t = gone.rename(columns={"organization": "Organisation", "category": "Type", "q": f"Devices FY{a}",
+                                 "last": "Last delivery"})[["Organisation", f"Devices FY{a}", "Last delivery", "Type"]]
+        t["Last delivery"] = t["Last delivery"].fillna("")
+        st.dataframe(t, hide_index=True, width="stretch", height=330,
+                     column_config={"Organisation": st.column_config.TextColumn(width="medium"),
+                                    f"Devices FY{a}": st.column_config.NumberColumn("Devices", format="localized", width="small")})
+        st.download_button("Download list (CSV)", t.to_csv(index=False).encode("utf-8"), f"follow_up_FY{b}.csv", "text/csv")
+
+
+def outlook(d, dated_fys, ytd, row, cur, last):
+    """Seasonality (share of each year by month) and a simple projection for the year in progress."""
+    done = [f for f in dated_fys if row.loc[f, "is_complete"]]
+    if len(done) < 2:
+        return
+    dd = d[d.fiscal_year.isin(done)].copy()
+    dd["fm"] = (dd.date.dt.month + 5) % 12 + 1
+    sh = (dd.groupby(["fiscal_year", "fm"]).quantity.sum().unstack().reindex(columns=range(1, 13)).fillna(0))
+    sh = 100 * sh.div(sh.sum(axis=1), axis=0)
+    c1, c2 = st.columns([5, 4])
+    with c1, card("season"):
+        html_block('<p class="ew-title">When in the year devices arrive</p>')
+        st.caption(f"Each month's share of the year's devices, FY{done[0]} to FY{done[-1]}. Bar = average; line = lowest to highest year.")
+        mean, lo, hi = sh.mean(), sh.min(), sh.max()
+        fig = go.Figure(go.Bar(x=MON, y=mean.values, marker=dict(color=SERIES[0]),
+                               error_y=dict(type="data", symmetric=False, array=(hi - mean).values, arrayminus=(mean - lo).values,
+                                            color=MUTED, thickness=1.5, width=4),
+                               customdata=list(zip(lo.values, hi.values)),
+                               hovertemplate="%{x}: %{y:.1f}% on average (%{customdata[0]:.0f}–%{customdata[1]:.0f}%)<extra></extra>"))
+        style(fig, 320, legend=False, bargap=0.35)
+        fig.update_yaxes(ticksuffix="%", tickformat=".0f")
+        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        q4 = sh[[10, 11, 12]].sum(axis=1)
+        html_block(f'<div class="ew-story">April to June brought {q4.min():.0f}–{q4.max():.0f}% of each year\'s devices, '
+                   f'and June alone up to {sh[12].max():.0f}%: plan collection and storage capacity for the year end.</div>')
+        with st.expander("Show table"):
+            st.dataframe(sh.round(1).set_axis(MON, axis=1).rename(index=lambda f: "FY" + f).reset_index()
+                         .rename(columns={"fiscal_year": "Fiscal year"}), hide_index=True, width="stretch")
+
+    with c2, card("outlook"):
+        if cur not in row.index or row.loc[cur, "is_complete"]:
+            return
+        rest = {f: int(row.loc[f, "devices_delivered"]) - ytd[f] for f in done}
+        mid = ytd[cur] + sum(rest.values()) / len(rest)
+        lo_, hi_ = ytd[cur] + min(rest.values()), ytd[cur] + max(rest.values())
+        html_block(f'<p class="ew-title">FY{cur} outlook</p>'
+                   f'<div class="ew-label">If the rest of the year goes like the last {len(done)}</div>'
+                   f'<div class="ew-value">about {round(mid, -2):,.0f}</div>'
+                   f'<div class="ew-sub">likely range {round(lo_, -2):,.0f} to {round(hi_, -2):,.0f} devices</div>')
+        html_block('<div class="ew-sub" style="margin-top:14px">'
+                   f'So far: {ytd[cur]:,} by {day_mon(last)}. After {day_mon(last)}, past years received '
+                   + ", ".join(f"{v:,} (FY{f})" for f, v in rest.items()) +
+                   '. The projection adds that range to this year\'s total so far. It assumes no unusually large '
+                   'deliveries, and can be off by a few thousand.</div>')
+
+
 # ================================================================== pages: view
 def page_overview():
-    st.title("E-waste collections")
     fys = Q("SELECT label, start_date, is_complete FROM fiscal_years ORDER BY fy_id")
     summ = Q("SELECT fiscal_year, is_complete, devices_delivered, organizations, deliveries FROM v_fy_summary ORDER BY fiscal_year")
-    d = Q("SELECT fiscal_year, delivery_date, quantity FROM v_deliveries WHERE delivery_date IS NOT NULL")
+    d = Q("SELECT fiscal_year, delivery_date, organization, quantity FROM v_deliveries WHERE delivery_date IS NOT NULL")
     if summ.empty:
         st.info("No collections in the database yet."); return
     d["date"] = pd.to_datetime(d.delivery_date)
@@ -176,60 +495,145 @@ def page_overview():
     dated_fys = [f for f in summ.fiscal_year if f in set(d.fiscal_year)]
     ytd = {f: int(d[(d.fiscal_year == f) & (d.date <= fy_cutoff(start[f], last))].quantity.sum()) for f in dated_fys}
     prev = dated_fys[dated_fys.index(cur) - 1] if cur in dated_fys and dated_fys.index(cur) > 0 else None
-    cut_label = f"1 Jul – {last:%-d %b}" if os.name != "nt" else f"1 Jul – {last.day} {last:%b}"
+    cut_label = f"1 Jul – {day_mon(last)}"
 
-    # ---- headline numbers
-    row = summ.set_index("fiscal_year")
-    k = st.columns(4)
-    k[0].metric("Devices collected, all years", f"{int(summ.devices_delivered.sum()):,}",
-                help=f"{len(summ)} fiscal years, {int(summ.deliveries.sum()):,} deliveries")
-    if cur in row.index:
-        delta = None if prev is None else ytd.get(cur, 0) - ytd[prev]
-        k[1].metric(f"FY{cur} so far", f"{int(row.loc[cur, 'devices_delivered']):,}",
-                    delta=None if delta is None else f"{delta:+,} vs same point FY{prev}",
-                    help=f"Same point = {cut_label} of FY{prev}: {ytd.get(prev, 0):,} devices" if prev else None)
-        k[2].metric(f"Organisations FY{cur}", int(row.loc[cur, "organizations"]),
-                    help=f"FY{prev} full year: {int(row.loc[prev, 'organizations'])}" if prev else None)
-    k[3].metric("Last delivery", f"{last.day} {last:%b %Y}")
+    n_orgs = int(Q("SELECT COUNT(DISTINCT organization) FROM v_deliveries").iloc[0, 0])
+    html_block('<div class="ew-head"><div class="ew-kicker">Overview</div>'
+               '<h1 class="ew-h1">E-waste collections at <span>ICT Authority</span></h1>'
+               f'<p class="ew-lede">Devices delivered by {n_orgs:,} organisations since FY{summ.fiscal_year.iloc[0]} · '
+               f'last delivery {last.day} {last:%b %Y}</p></div>')
 
     cats, cmap = category_colors()
+    g = Q("SELECT fiscal_year, category, devices_delivered, organizations FROM v_fy_category")
+    g["share"] = 100 * g.devices_delivered / g.groupby("fiscal_year").devices_delivered.transform("sum")
+    row = summ.set_index("fiscal_year")
+    first, latest = summ.fiscal_year.iloc[0], summ.fiscal_year.iloc[-1]
+    full = summ[summ.is_complete == 1].fiscal_year.tolist()
+    L = full[-1] if full else latest                      # last full year (or the only year there is)
+    total = int(summ.devices_delivered.sum())
+
+    # ---- hero: all-years total and its mix
+    with card("hero"):
+        a, b = st.columns([1.3, 1], vertical_alignment="center")
+        upto = "" if row.loc[latest, "is_complete"] else f" (to {day_mon(last)})"
+        span = f"FY{first} to FY{latest}" if first != latest else f"FY{first}"
+        # the delivered totals count a toner cartridge the same as a server; the itemised breakdowns can split them
+        it = Q("SELECT SUM(quantity) n, SUM(CASE WHEN is_consumable = 1 THEN quantity ELSE 0 END) c FROM v_items").iloc[0]
+        split = ""
+        if it.n and it.c:
+            split = (f'<div class="ew-split"><b>About {int(it.n - it.c):,} core devices</b> and {int(it.c):,} consumables '
+                     f'(toner, batteries, cables, media) — {100 * it.c / it.n:.0f}% of items, from the device breakdowns</div>')
+        a.markdown(f'<div class="ew-label">Devices collected, all years</div><div class="ew-hero">{total:,}</div>'
+                   f'<div class="ew-sub">{len(summ)} fiscal years, {span}{upto} · {int(summ.deliveries.sum()):,} deliveries</div>{split}',
+                   unsafe_allow_html=True)
+        with b:
+            share_donut(g.groupby("category").devices_delivered.sum(), cmap, f"{total:,}", "All years", key="donut_all")
+
+    # ---- headline tiles
+    tiles = []
+    if full:
+        v = int(row.loc[L, "devices_delivered"])
+        sub = f"FY{L}" + (f": {pct_change(v, int(row.loc[full[-2], 'devices_delivered']))} on FY{full[-2]}" if len(full) > 1 else "")
+        tiles.append(("Last full year", f"{v:,}", sub))
+    if cur in row.index and not row.loc[cur, "is_complete"]:
+        v = int(row.loc[cur, "devices_delivered"])
+        sub = (f"{pct_change(ytd.get(cur, v), ytd[prev])} on the {ytd[prev]:,} delivered by this date in FY{prev}"
+               if prev else f"FY{cur}, to {day_mon(last)}")
+        if prev:
+            # a few very large deliveries can make a year-to-date % meaningless; say how much they carry
+            big = d[(d.fiscal_year == cur) & (d.quantity >= LARGE)]
+            if len(big):
+                big_prev = d[(d.fiscal_year == prev) & (d.date <= fy_cutoff(start[prev], last)) & (d.quantity >= LARGE)].quantity.sum()
+                ex_cur, ex_prev = ytd[cur] - int(big.quantity.sum()), ytd[prev] - int(big_prev)
+                n = len(big)
+                sub += (f". {'One delivery' if n == 1 else f'{n} deliveries'} of {LARGE:,}+ make{'s' if n == 1 else ''} up "
+                        f"{100 * big.quantity.sum() / ytd[cur]:.0f}% of it; without {'it' if n == 1 else 'them'}: {pct_change(ex_cur, ex_prev)}")
+        tiles.append(("Latest year so far", f"{v:,}", sub))
+    orgs = row.organizations.astype(int)
+    tiles.append(("Organisations", f"{orgs[L]:,}",
+                  f"delivering in FY{L}" + (f", from {orgs[first]:,} in FY{first}" if first != L else "")))
+    med = Q("SELECT fiscal_year, quantity FROM v_deliveries").groupby("fiscal_year").quantity.median()
+    if L in med.index:
+        tiles.append(("Median delivery", num(med[L]),
+                      f"devices per delivery in FY{L}" + (f", from {num(med[first])} in FY{first}" if first != L and first in med.index else "")))
+    ld = d[d.date == last]
+    who = (f"{int(ld.quantity.sum()):,} devices from {ld.organization.iloc[0]}" if len(ld) == 1
+           else f"{len(ld)} deliveries, {int(ld.quantity.sum()):,} devices")
+    tiles.append(("Last delivery", day_mon(last), f"{last.year} · {who}"))
+    html_block('<div class="ew-tiles">' + "".join(
+        f'<div class="ew-tile"><div class="ew-label">{t}</div><div class="ew-value">{v}</div>'
+        f'<div class="ew-sub">{html.escape(s)}</div></div>' for t, v, s in tiles) + "</div>")
+
+    data_notes()
+
+    # ---- devices each year, by organisation type
+    with card("years"):
+        html_block('<p class="ew-title">Devices delivered each year, by type of organisation</p>')
+        st.caption("Each column is one fiscal year." + ("" if row.loc[latest, "is_complete"] else " The last column covers the year so far."))
+        mode = st.segmented_control("Measure", ["Devices", "Share of year"], default="Devices",
+                                    key="years_mode", label_visibility="collapsed") or "Devices"
+        a, b = st.columns([5, 4], gap="large")
+        with a:
+            xl = {f: short_fy(f) + ("" if row.loc[f, "is_complete"] else f"<br>to {day_mon(last)}") for f in summ.fiscal_year}
+            g["x"] = g.fiscal_year.map(xl)
+            share = mode == "Share of year"
+            fig = px.bar(g, x="x", y="share" if share else "devices_delivered", color="category",
+                         category_orders={"category": cats, "x": list(xl.values())}, color_discrete_map=cmap,
+                         custom_data=["devices_delivered", "share", "organizations"])
+            fig.update_traces(marker_line_color=SURFACE, marker_line_width=2,
+                              hovertemplate="%{fullData.name}: %{customdata[0]:,} devices · %{customdata[1]:.1f}%"
+                                            " · %{customdata[2]} org.<extra></extra>")
+            fig.update_layout(hovermode="x unified")
+            style(fig, 420, bargap=0.55)
+            if share:
+                fig.update_yaxes(ticksuffix="%", range=[0, 100])
+            else:
+                top = int(summ.devices_delivered.max())
+                fig.update_yaxes(range=[0, top * 1.12])
+                for f in summ.fiscal_year:
+                    fig.add_annotation(x=xl[f], y=int(row.loc[f, "devices_delivered"]), text=f"{int(row.loc[f, 'devices_delivered']):,}",
+                                       showarrow=False, yshift=12, font=dict(size=14, color=TEXT))
+            st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        with b:
+            html_block(f'<div class="ew-sub" style="margin:8px 0 4px">Share of devices in FY{L}, by organisation type</div>')
+            gl = g[g.fiscal_year == L].set_index("category").devices_delivered
+            share_donut(gl, cmap, f"{int(gl.sum()):,}", f"FY{L}", key="donut_fy")
+            sh = g.pivot_table(index="category", columns="fiscal_year", values="share", fill_value=0)
+            if first != L:
+                t = sh[L].sort_values(ascending=False).index[:2]
+                story = (f"{plural(t[0])} supplied {sh.loc[t[0], first]:.1f}% of devices in FY{first} "
+                         f"and {sh.loc[t[0], L]:.1f}% in FY{L}.")
+                if len(t) > 1:
+                    story += f" {plural(t[1])} went from {sh.loc[t[1], first]:.1f}% to {sh.loc[t[1], L]:.1f}% over the same years."
+                html_block(f'<div class="ew-story">{html.escape(story)}</div>')
+            html_block('<div class="ew-sub">Use <b>Share of year</b> to compare the mix without the effect of volume. '
+                       "Hover a column for each type's devices and share.</div>")
+        with st.expander("Show table"):
+            t = g.pivot_table(index="category", columns="fiscal_year", values="devices_delivered", fill_value=0)
+            st.dataframe(t.reindex([c for c in cats if c in t.index]).rename(columns=lambda f: "FY" + f).reset_index(),
+                         hide_index=True, width="stretch")
+
+    org_flow(summ, last, row)
+    outlook(d, dated_fys, ytd, row, cur, last)
+
     c1, c2 = st.columns(2)
-
-    # ---- devices per fiscal year
-    with c1:
-        s = summ.assign(label="FY" + summ.fiscal_year,
-                        status=summ.is_complete.map({1: "Complete year", 0: f"In progress (to {last.day} {last:%b})"}))
-        fig = px.bar(s, x="label", y="devices_delivered", color="status", text="devices_delivered",
-                     color_discrete_sequence=[SERIES[0], PARTIAL],
-                     hover_data={"organizations": True, "deliveries": True, "status": False, "label": False})
-        fig.update_traces(texttemplate="%{text:,}", textposition="outside", cliponaxis=False,
-                          hovertemplate="%{x}<br>%{y:,} devices<br>%{customdata[0]} organisations · %{customdata[1]} deliveries<extra></extra>")
-        chart("Devices collected per fiscal year", style(fig),
-              s[["label", "devices_delivered", "organizations", "deliveries"]].rename(columns={"label": "Fiscal year"}))
-
     # ---- like-for-like
-    with c2:
+    with c1:
         l = pd.DataFrame({"fy": dated_fys, "units": [ytd[f] for f in dated_fys]})
         l["label"] = "FY" + l.fy
         fig = px.bar(l, x="label", y="units", text="units", color_discrete_sequence=[SERIES[0]])
         fig.update_traces(texttemplate="%{text:,}", textposition="outside", cliponaxis=False,
                           marker_color=[PARTIAL if f == cur else SERIES[0] for f in l.fy],
                           hovertemplate="%{x}, " + cut_label + "<br>%{y:,} devices<extra></extra>")
-        chart(f"Like-for-like: {cut_label} each year", style(fig, legend=False), l[["label", "units"]],
-              caption="FY2022-23 has no delivery dates, so it can't be compared within the year.")
-
-    c1, c2 = st.columns(2)
-    # ---- by organisation category
-    with c1:
-        g = Q("SELECT fiscal_year, category, devices_delivered, organizations FROM v_fy_category")
-        g["label"] = "FY" + g.fiscal_year
-        g["share"] = 100 * g.devices_delivered / g.groupby("fiscal_year").devices_delivered.transform("sum")
-        fig = px.bar(g, x="label", y="devices_delivered", color="category", category_orders={"category": cats},
-                     color_discrete_map=cmap, custom_data=["category", "share", "organizations"])
-        fig.update_traces(marker_line_color=SURFACE, marker_line_width=2,
-                          hovertemplate="%{x} · %{customdata[0]}<br>%{y:,} devices (%{customdata[1]:.1f}%)<br>%{customdata[2]} organisations<extra></extra>")
-        chart("Devices by organisation type", style(fig, 380),
-              g.pivot_table(index="category", columns="label", values="devices_delivered", fill_value=0).reset_index())
+        fig.update_yaxes(range=[0, l.units.max() * 1.15])
+        done = [f for f in dated_fys if row.loc[f, "is_complete"]]
+        shares = [100 * ytd[f] / row.loc[f, "devices_delivered"] for f in done]
+        note = (f" Only {min(shares):.0f}–{max(shares):.0f}% of a full year had usually arrived by {day_mon(last)}, "
+                "so early-year comparisons swing a lot." if shares else "")
+        undated = [f for f in summ.fiscal_year if f not in dated_fys]
+        note = (f"FY{', FY'.join(undated)} has no delivery dates, so it can't be compared within the year." if undated else "") + note
+        chart(f"Like-for-like: {cut_label} each year", style(fig, 380, legend=False), l[["label", "units"]],
+              caption=note.strip() or None, key="lfl")
 
     # ---- pace
     with c2:
@@ -244,8 +648,15 @@ def page_overview():
         fig.update_traces(line_width=2, hovertemplate="%{customdata[0]|%d %b %Y}<br>%{y:,} devices so far<extra>%{fullData.name}</extra>")
         fig.update_xaxes(tickvals=[0, 31, 62, 92, 123, 153, 184, 215, 243, 274, 304, 335], ticktext=MON, range=[0, 365])
         fig.update_layout(hovermode="x unified")
+        if cur in start and not row.loc[cur, "is_complete"]:
+            fig.add_vline(x=(last - start[cur]).days, line_dash="dot", line_color=MUTED, line_width=1.5,
+                          annotation_text=f"Today ({day_mon(last)})", annotation_position="top left",
+                          annotation_font=dict(size=CHART_FONT - 2, color=MUTED))
+        undated = [f for f in summ.fiscal_year if f not in dated_fys]
         chart("Cumulative devices through the fiscal year", style(fig, 380),
-              p.assign(date=p.date.dt.date)[["fy", "date", "cum"]].rename(columns={"cum": "devices so far"}))
+              p.assign(date=p.date.dt.date)[["fy", "date", "cum"]].rename(columns={"cum": "devices so far"}),
+              caption=(f"FY{', FY'.join(undated)} isn't shown: it has no delivery dates. " if undated else "")
+              + "Each step is a delivery day; steep steps are large deliveries.", key="cumulative")
 
     # ---- monthly heatmap
     d["fm"] = (d.date.dt.month + 5) % 12 + 1
@@ -257,18 +668,25 @@ def page_overview():
                 if pd.Timestamp(start[f].year + (1 if cal < 7 else 0), cal, 1) > last:
                     hm.loc[f, m] = None
     hm = hm.iloc[::-1]
+    # cap the colour scale so two or three huge months don't wash every other cell out; the cell numbers stay exact
+    vals = hm.values[~pd.isna(hm.values)]
+    cap = float(max(pd.Series(vals).quantile(0.9), 1)) if len(vals) else 1.0
+    capped = bool(len(vals) and vals.max() > cap)
     fig = go.Heatmap(z=hm.values, x=MON, y=["FY" + f for f in hm.index], colorscale=BLUES, xgap=2, ygap=2,
+                     zmin=0, zmax=cap, textfont=dict(size=CHART_FONT - 1),
                      texttemplate="%{z:,.0f}", hovertemplate="%{y} %{x}: %{z:,.0f} devices<extra></extra>",
-                     colorbar=dict(thickness=10, tickformat=","))
+                     colorbar=dict(thickness=10, tickformat=",", ticksuffix=""))
     fig = go.Figure(fig)
     style(fig, 280, legend=False).update_xaxes(linecolor=SURFACE).update_yaxes(gridcolor=SURFACE)
     chart("Devices per month", fig, hm.set_axis(MON, axis=1).reset_index(),
-          caption="Blank cells are months that haven't happened yet.")
+          caption="Blank cells are months that haven't happened yet; 0 means a month with no deliveries."
+                  + (f" Colours top out at {cap:,.0f} so a few very large months don't drown out the rest; every month "
+                     f"at or above {cap:,.0f} gets the strongest shade." if capped else ""), key="month")
 
     # ---- device mix and organisations
     c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("**What was collected**")
+    with c1, card("mix"):
+        html_block('<p class="ew-title">What was collected</p>')
         a, b = st.columns([2, 3])
         fy_sel = a.selectbox("Fiscal year", ["All years"] + list(summ.fiscal_year[::-1]), key="mix_fy")
         core = b.toggle("Exclude consumables (toner, batteries, cables, media)", value=True)
@@ -285,25 +703,39 @@ def page_overview():
                      color_discrete_sequence=[SERIES[0]])
         fig.update_traces(texttemplate="%{text:,}", textposition="outside", cliponaxis=False,
                           hovertemplate="%{y}<br>%{x:,} devices (%{customdata[0]:.1f}%)<extra></extra>")
-        st.plotly_chart(style(fig, 440, legend=False).update_xaxes(showgrid=True, gridcolor=GRID).update_yaxes(showgrid=False),
-                        width="stretch", config={"displaylogo": False})
+        style(fig, 440, legend=False).update_xaxes(showgrid=True, gridcolor=GRID).update_yaxes(showgrid=False)
+        if len(m):
+            fig.update_xaxes(range=[0, m.devices.max() * 1.2])     # room for the value labels
+        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
         st.caption("Uses the itemised device counts, which differ slightly from delivered totals in a few collections.")
         with st.expander("Show table"):
             st.dataframe(m, hide_index=True, width="stretch")
-    with c2:
-        st.markdown("**Top 15 organisations**")
+    with c2, card("orgs"):
+        html_block('<p class="ew-title">Top 15 organisations</p>')
         fy_o = st.selectbox("Fiscal year", ["All years"] + list(summ.fiscal_year[::-1]), key="org_fy")
         w = "" if fy_o == "All years" else "WHERE fiscal_year = ?"
-        o = Q(f"""SELECT organization, category, SUM(quantity) AS devices FROM v_deliveries {w}
+        o = Q(f"""SELECT organization, category, SUM(quantity) AS devices, COUNT(*) AS deliveries,
+                         COUNT(DISTINCT fiscal_year) AS years FROM v_deliveries {w}
                   GROUP BY organization ORDER BY devices DESC LIMIT 15""", *([] if not w else [fy_o]))
-        fig = px.bar(o[::-1], x="devices", y="organization", color="category", orientation="h",
-                     color_discrete_map=cmap, category_orders={"category": cats})
-        fig.update_traces(hovertemplate="%{y}<br>%{x:,} devices<extra>%{fullData.name}</extra>")
+        # long names would squeeze the bars on a phone; the full name stays in the tooltip and table
+        o["label"] = [n if len(n) <= 30 else n[:28].rstrip() + "…" for n in o.organization]
+        o.loc[o.label.duplicated(keep=False), "label"] = o.organization
+        fig = px.bar(o[::-1], x="devices", y="label", color="category", orientation="h", text="devices",
+                     color_discrete_map=cmap, category_orders={"category": cats},
+                     custom_data=["organization", "deliveries", "years"])
+        fig.update_traces(texttemplate="%{x:,}", textposition="outside", cliponaxis=False,
+                          hovertemplate="%{customdata[0]}<br>%{x:,} devices · %{customdata[1]} deliveries"
+                                        " · %{customdata[2]} year(s)<extra>%{fullData.name}</extra>")
         fig.update_yaxes(categoryorder="total ascending", showgrid=False)
-        st.plotly_chart(style(fig, 520).update_xaxes(showgrid=True, gridcolor=GRID),
-                        width="stretch", config={"displaylogo": False})
+        style(fig, 540).update_xaxes(showgrid=True, gridcolor=GRID)
+        if len(o):
+            fig.update_xaxes(range=[0, o.devices.max() * 1.2])
+        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        if len(o):
+            st.caption(f"These 15 gave {100 * o.devices.sum() / int(Q(f'SELECT SUM(quantity) FROM v_deliveries {w}', *([] if not w else [fy_o])).iloc[0, 0]):.0f}% "
+                       f"of devices{'' if not w else ' in FY' + fy_o}. Hover a bar for deliveries and years active.")
         with st.expander("Show table"):
-            st.dataframe(o, hide_index=True, width="stretch")
+            st.dataframe(o.drop(columns="label"), hide_index=True, width="stretch")
 
 
 def show_collection(cid):
@@ -352,8 +784,16 @@ def page_deliveries():
     df = Q(f"""SELECT delivery_id, collection_id, fiscal_year, delivery_date, category, organization, site, quantity, date_as_recorded, date_note
                FROM v_deliveries WHERE {' AND '.join(w)} ORDER BY COALESCE(delivery_date,'0') DESC, delivery_id DESC""", *p)
     st.caption(f"{len(df):,} deliveries · {int(df.quantity.sum()):,} devices")
+    for c in ["delivery_date", "site", "date_as_recorded", "date_note"]:
+        df[c] = df[c].fillna("")
+    C = st.column_config
     ev = st.dataframe(df, hide_index=True, width="stretch", height=420, on_select="rerun", selection_mode="single-row",
-                      column_config={"quantity": st.column_config.NumberColumn(format="localized")})
+                      column_config={"delivery_id": C.NumberColumn("Delivery", format="%d"),
+                                     "collection_id": C.NumberColumn("Collection", format="%d"),
+                                     "fiscal_year": "Fiscal year", "delivery_date": "Delivery date", "category": "Type",
+                                     "organization": "Organisation", "site": "Site",
+                                     "quantity": C.NumberColumn("Devices", format="localized"),
+                                     "date_as_recorded": "Date as written on paperwork", "date_note": "Date note"})
     st.download_button("Download as CSV", df.to_csv(index=False).encode("utf-8"), "deliveries.csv", "text/csv")
     sel = ev.selection.rows if ev and ev.selection else []
     if sel:
@@ -374,7 +814,12 @@ def page_orgs():
     piv.columns = ["FY" + c for c in piv.columns]
     df = df.merge(piv, left_on="organization", right_index=True, how="left")
     st.caption(f"{len(df)} organisations")
-    st.dataframe(df, hide_index=True, width="stretch", height=560)
+    C = st.column_config
+    cfg = {"organization": "Organisation", "usual_category": "Usual type", "first_fy": "First year", "last_fy": "Latest year",
+           "years_active": C.NumberColumn("Years active", format="%d"),
+           "devices_delivered": C.NumberColumn("Devices, all years", format="localized")}
+    cfg.update({c: C.NumberColumn(c, format="localized") for c in piv.columns})
+    st.dataframe(df, hide_index=True, width="stretch", height=560, column_config=cfg)
     st.download_button("Download as CSV", df.to_csv(index=False).encode("utf-8"), "organisations.csv", "text/csv")
 
 
@@ -386,71 +831,7 @@ def edit_notice():
 
 def page_add():
     st.title("Add a delivery")
-    if not unlocked("edit_password", "Editing needs the edit password."):
-        return
-    edit_notice()
-    if "add_msg" in st.session_state:
-        flash(*st.session_state.pop("add_msg"))
-    n = st.session_state.setdefault("add_n", 0)          # bump to reset the form after saving
-    orgs = names("SELECT name FROM organizations ORDER BY name")
-    cats = names("SELECT name FROM org_categories ORDER BY sort_order")
-    devices = names("SELECT name FROM device_types ORDER BY name")
-    NEW = "➕ New organisation…"
-
-    a, b = st.columns(2)
-    date = a.date_input("Delivery date", value=dt.date.today(), format="YYYY-MM-DD", key=f"d{n}")
-    org = b.selectbox("Organisation", orgs + [NEW], index=None, placeholder="Type to search…", key=f"o{n}")
-    new_name = None
-    if org == NEW:
-        new_name = b.text_input("New organisation name", key=f"on{n}")
-    a, b, c = st.columns(3)
-    usual = None
-    if org and org != NEW:
-        usual = Q("SELECT c.name FROM organizations o JOIN org_categories c ON c.category_id=o.default_category_id WHERE o.name=?", org)
-        usual = usual.iloc[0, 0] if len(usual) else None
-    cat = a.selectbox("Organisation type", cats, index=cats.index(usual) if usual in cats else None,
-                      placeholder="Required for a new organisation", key=f"c{n}")
-    site = b.text_input("Site / branch (optional)", key=f"s{n}")
-    qty = c.number_input("Devices delivered (total)", min_value=0, step=1, value=0, key=f"q{n}")
-    note = st.text_input("Note (optional)", key=f"n{n}")
-    st.caption(f"Fiscal year: FY{ew.fy_of(date.isoformat())}")
-
-    st.markdown("**Device breakdown** (optional — should add up to the total)")
-    blank = pd.DataFrame({"Device type": pd.Series([None] * 4, dtype="object"), "Count": pd.Series([None] * 4, dtype="Int64")})
-    items = st.data_editor(blank, num_rows="dynamic", width="stretch", hide_index=True, key=f"i{n}",
-                           column_config={"Device type": st.column_config.SelectboxColumn(options=devices, width="large"),
-                                          "Count": st.column_config.NumberColumn(min_value=0, step=1)})
-    items = items.dropna()
-    items = items[items["Count"] > 0]
-    total = int(items["Count"].sum()) if len(items) else 0
-    if len(items):
-        (st.caption if total == qty else st.warning)(f"Breakdown adds up to {total:,}; total delivered is {int(qty):,}.")
-
-    with st.expander("Add to an existing collection instead (advanced)"):
-        st.caption("Use this when a consignment arrives in several drop-offs. Leave at 0 to start a new collection.")
-        coll = st.number_input("Collection ID", min_value=0, step=1, value=0, key=f"col{n}")
-
-    if st.button("Save delivery", type="primary"):
-        problems = []
-        if not org: problems.append("Choose an organisation.")
-        if org == NEW and not (new_name or "").strip(): problems.append("Type the new organisation's name.")
-        if org == NEW and not cat: problems.append("Choose the new organisation's type.")
-        if qty <= 0: problems.append("Enter the number of devices delivered.")
-        if problems:
-            st.error(" ".join(problems)); return
-        ok, out = write(ew.cmd_add, "add", date=date.isoformat(), org=new_name.strip() if org == NEW else org, qty=int(qty),
-                        category=cat if (org == NEW or cat != usual) else None, site=site.strip() or None,
-                        item=[f"{r['Device type']}={int(r['Count'])}" for _, r in items.iterrows()] or None,
-                        note=note.strip() or None, new_org=org == NEW, collection=int(coll) or None)
-        if ok:
-            st.session_state["add_msg"] = (True, out)
-            st.session_state["add_n"] = n + 1
-            st.rerun()
-        flash(False, out)
-
-
-def page_import():
-    st.title("Import deliveries from Excel")
+    st.caption("Deliveries are added from the Excel entry sheet, one row per delivery.")
     if not unlocked("edit_password", "Editing needs the edit password."):
         return
     edit_notice()
@@ -490,127 +871,6 @@ def page_import():
             st.session_state[key] = out.splitlines()[-1]
             st.rerun()
         flash(False, out)
-
-
-def page_correct():
-    st.title("Correct or delete")
-    if not unlocked("edit_password", "Editing needs the edit password."):
-        return
-    edit_notice()
-    if "fix_msg" in st.session_state:
-        flash(*st.session_state.pop("fix_msg"))
-
-    def done(ok, out):
-        if ok:
-            st.session_state["fix_msg"] = (True, out); st.rerun()
-        flash(False, out)
-
-    t1, t2, t3, t4 = st.tabs(["Delivery", "Collection", "Delete", "Names & device types"])
-    with t1:
-        did = st.number_input("Delivery ID (see the Deliveries page)", min_value=1, step=1, value=None, key="fix_did")
-        if did:
-            r = Q("SELECT * FROM v_deliveries WHERE delivery_id=?", int(did))
-            if r.empty:
-                st.warning("No such delivery.")
-            else:
-                r = r.iloc[0]
-                st.write(f"**{r.organization}** · FY{r.fiscal_year} · {r.delivery_date or 'no date'} · {int(r.quantity):,} devices · collection {r.collection_id}")
-                with st.form("upd_delivery"):
-                    a, b = st.columns(2)
-                    q = a.number_input("Devices delivered", min_value=0, step=1, value=int(r.quantity))
-                    d0 = dt.date.fromisoformat(r.delivery_date) if r.delivery_date else None
-                    d = b.date_input("Delivery date", value=d0, format="YYYY-MM-DD")
-                    note = st.text_input("Date note", value=r.date_note or "")
-                    if st.form_submit_button("Save changes", type="primary"):
-                        done(*write(ew.cmd_update_delivery, "update", delivery_id=int(did),
-                                    qty=int(q) if q != r.quantity else None,
-                                    date=d.isoformat() if d and d != d0 else None,
-                                    note=note if note != (r.date_note or "") else None))
-    with t2:
-        cid = st.number_input("Collection ID", min_value=1, step=1, value=None, key="fix_cid")
-        if cid:
-            show_collection(cid)
-            c = Q("""SELECT o.name org, cat.name category, c.site, c.notes FROM collections c JOIN organizations o USING(org_id)
-                     JOIN org_categories cat ON cat.category_id=c.category_id WHERE collection_id=?""", int(cid))
-            if len(c):
-                c = c.iloc[0]
-                orgs = names("SELECT name FROM organizations ORDER BY name")
-                cats = names("SELECT name FROM org_categories ORDER BY sort_order")
-                with st.form("upd_collection"):
-                    st.markdown("**Organisation details**")
-                    a, b = st.columns(2)
-                    o = a.selectbox("Organisation", orgs, index=orgs.index(c.org))
-                    k = b.selectbox("Organisation type (for this collection)", cats, index=cats.index(c.category))
-                    s = a.text_input("Site / branch", value=c.site or "")
-                    n = b.text_input("Note", value=c.notes or "")
-                    if st.form_submit_button("Save details", type="primary"):
-                        done(*write(ew.cmd_update_collection, "update", collection_id=int(cid),
-                                    org=o if o != c.org else None, category=k if k != c.category else None,
-                                    site=s if s != (c.site or "") else None, note=n if n != (c.notes or "") else None))
-                st.markdown("**Device breakdown** — edit counts, add rows, or delete rows to remove a device type")
-                cur = Q("""SELECT t.name AS "Device type", ci.quantity AS "Count" FROM collection_items ci
-                           JOIN device_types t USING(device_type_id) WHERE collection_id=? ORDER BY ci.quantity DESC""", int(cid))
-                devices = names("SELECT name FROM device_types ORDER BY name")
-                new = st.data_editor(cur, num_rows="dynamic", hide_index=True, width="stretch", key=f"items_{cid}",
-                                     column_config={"Device type": st.column_config.SelectboxColumn(options=devices, required=True),
-                                                    "Count": st.column_config.NumberColumn(min_value=0, step=1, required=True)})
-                if st.button("Save breakdown"):
-                    old = dict(zip(cur["Device type"], cur["Count"]))
-                    new = new.dropna()
-                    newd = new.groupby("Device type")["Count"].sum().astype(int).to_dict()
-                    changes = {t: 0 for t in old if t not in newd}
-                    changes.update({t: v for t, v in newd.items() if old.get(t) != v})
-                    if not changes:
-                        st.info("No changes.")
-                    else:
-                        ok, out = write(ew.cmd_set_item, "update", collection_id=int(cid), item=[f"{t}={v}" for t, v in changes.items()])
-                        done(ok, f"Updated {len(changes)} device type(s)." if ok else out)
-    with t3:
-        kind = st.radio("Delete a", ["delivery", "collection"], horizontal=True)
-        st.caption("Deleting a collection also deletes its deliveries and device breakdown. A backup is made first.")
-        i = st.number_input(f"{kind.title()} ID", min_value=1, step=1, value=None, key="del_id")
-        if i:
-            if kind == "delivery":
-                r = Q("SELECT organization, fiscal_year, delivery_date, quantity FROM v_deliveries WHERE delivery_id=?", int(i))
-            else:
-                r = Q("""SELECT o.name organization, fy.label fiscal_year, c.delivered_qty quantity,
-                         (SELECT COUNT(*) FROM deliveries WHERE collection_id=c.collection_id) deliveries
-                         FROM collections c JOIN organizations o USING(org_id) JOIN fiscal_years fy USING(fy_id) WHERE collection_id=?""", int(i))
-            if r.empty:
-                st.warning(f"No such {kind}.")
-            else:
-                st.dataframe(r, hide_index=True)
-                sure = st.checkbox(f"Yes, delete this {kind}")
-                if st.button("Delete", type="primary", disabled=not sure):
-                    done(*write(ew.cmd_delete, "delete", force_backup=True, kind=kind, id=int(i), yes=True))
-    with t4:
-        st.markdown("**Teach a new spelling**: map a name as it's written on paperwork to the standard one.")
-        with st.form("alias"):
-            a, b = st.columns(2)
-            kind = a.radio("For", ["org", "device"], format_func={"org": "Organisation", "device": "Device type"}.get, horizontal=True)
-            alias = b.text_input("Spelling as written")
-            st.caption("Choose the organisation or the device type, matching the option above.")
-            a, b = st.columns(2)
-            target_org = a.selectbox("Standard organisation", names("SELECT name FROM organizations ORDER BY name"), index=None)
-            target_dev = b.selectbox("Standard device type", names("SELECT name FROM device_types ORDER BY name"), index=None)
-            site = st.text_input("Site implied by this spelling (organisations only, optional)")
-            if st.form_submit_button("Save spelling"):
-                target = target_org if kind == "org" else target_dev
-                if not alias.strip() or not target:
-                    st.error("Fill in the spelling and the standard name.")
-                else:
-                    done(*write(ew.cmd_alias, "update", kind=kind, alias=alias.strip(), target=target, site=site.strip() or None))
-        st.markdown("**Add a device type**")
-        with st.form("devtype"):
-            a, b, c = st.columns([3, 3, 2])
-            nm = a.text_input("Name")
-            grp = b.selectbox("Group", names("SELECT name FROM device_groups ORDER BY sort_order"))
-            cons = c.checkbox("Consumable", help="Toner, batteries, cables, media - excluded from 'core' device counts")
-            if st.form_submit_button("Add device type"):
-                if not nm.strip():
-                    st.error("Enter a name.")
-                else:
-                    done(*write(ew.cmd_add_device_type, "update", name=nm.strip(), group=grp, consumable=cons))
 
 
 # ================================================================== pages: records
@@ -667,16 +927,94 @@ if not os.path.exists(DB):
 if not unlocked("view_password", "This site needs a password."):
     st.stop()
 
-nav = st.navigation({
-    "View": [st.Page(page_overview, title="Overview", icon="📊", default=True),
-             st.Page(page_deliveries, title="Deliveries", icon="🚚", url_path="deliveries"),
-             st.Page(page_orgs, title="Organisations", icon="🏢", url_path="organisations")],
-    "Manage": [st.Page(page_add, title="Add a delivery", icon="➕", url_path="add"),
-               st.Page(page_import, title="Import from Excel", icon="📥", url_path="import"),
-               st.Page(page_correct, title="Correct or delete", icon="✏️", url_path="correct")],
-    "Records": [st.Page(page_checks, title="Checks & history", icon="✅", url_path="checks"),
-                st.Page(page_export, title="Export", icon="📤", url_path="export")],
-})
+PAGES = {
+    "View": [st.Page(page_overview, title="Overview", icon=":material/space_dashboard:", default=True),
+             st.Page(page_deliveries, title="Deliveries", icon=":material/local_shipping:", url_path="deliveries"),
+             st.Page(page_orgs, title="Organisations", icon=":material/apartment:", url_path="organisations")],
+    "Manage": [st.Page(page_add, title="Add a delivery", icon=":material/add_circle:", url_path="add")],
+    "Records": [st.Page(page_checks, title="Checks & history", icon=":material/fact_check:", url_path="checks"),
+                st.Page(page_export, title="Export", icon=":material/download:", url_path="export")],
+}
+nav = st.navigation(PAGES, position="hidden")      # drawn by hand below, so it can carry the brand and status
+html_block(APP_CSS)
+
+
+def sidebar():
+    html_block('<div class="sb-brand"><div class="sb-mark"><span class="material-symbols-rounded">recycling</span></div>'
+               '<div><div class="sb-name">E-waste</div><div class="sb-tag">ICT Authority</div></div></div>')
+    for section, pages in PAGES.items():
+        html_block(f'<div class="sb-section">{section}</div>')
+        with st.container(gap=None, key=f"nav_{section.lower()}"):
+            for p in pages:
+                if p.title == nav.title:     # the open page: its own container so CSS can highlight it
+                    with st.container(key="nav_current"):
+                        st.page_link(p, width="stretch")
+                else:
+                    st.page_link(p, width="stretch")
+
+    summ = Q("SELECT fiscal_year, is_complete, devices_delivered FROM v_fy_summary ORDER BY fiscal_year")
+    last = Q("SELECT MAX(delivery_date) FROM v_deliveries").iloc[0, 0]
+    rows = []
+    if len(summ):
+        rows.append(("All years", f"{int(summ.devices_delivered.sum()):,}", "devices"))
+        f = summ.iloc[-1]
+        rows.append((short_fy(f.fiscal_year) + ("" if f.is_complete else " so far"), f"{int(f.devices_delivered):,}", "devices"))
+    if last:
+        t = pd.Timestamp(last)
+        rows.append(("Last delivery", f"{t.day} {t:%b %Y}", ""))
+    if rows:
+        html_block('<div class="sb-section">At a glance</div><div class="sb-card">' + "".join(
+            f'<div class="sb-row"><span class="sb-k">{k}</span><span class="sb-v">{v}<small>{u}</small></span></div>'
+            for k, v, u in rows) + "</div>")
+
+    locked = bool(secret("edit_password"))
+    updated = dt.datetime.fromtimestamp(os.path.getmtime(DB))
+    html_block(f'<div class="sb-foot"><div><span class="sb-dot {"ok" if locked else "open"}"></span>'
+               f'{"Editing needs a password" if locked else "Editing open to everyone"}</div>'
+               f'<div>Database <code>{html.escape(os.path.basename(DB))}</code> · updated '
+               f'{updated.day} {updated:%b %Y}, {updated:%H:%M}</div></div>')
+
+
+THEME_SCRIPT = """<script>
+(() => {
+  // Python picks chart colours from st.context.theme, which can be wrong on a session's first run or
+  // straight after the viewer switches theme. Compare with the real page background; if they
+  // disagree, press the hidden button once so the page reruns with the right colours.
+  window.__ewPyDark = %s;
+  const isDark = () => {
+    const app = document.querySelector('[data-testid="stApp"]');
+    const c = app && getComputedStyle(app).backgroundColor.match(/\\d+/g);
+    return c ? 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 128 : null;
+  };
+  const check = () => {
+    const dark = isDark();
+    if (dark === null || dark === window.__ewPyDark || window.__ewBusy) return;
+    const b = document.querySelector('.st-key-theme_sync button');
+    if (!b) return;
+    window.__ewBusy = true; window.__ewPyDark = dark; b.click();
+    setTimeout(() => { window.__ewBusy = false; }, 1500);
+  };
+  setTimeout(check, 300);
+  const app = document.querySelector('[data-testid="stApp"]');
+  if (app && !window.__ewObs) {
+    window.__ewObs = new MutationObserver(() => setTimeout(check, 300));
+    window.__ewObs.observe(app, {attributes: true, attributeFilter: ['class']});
+  }
+})();
+</script>"""
+
+
+def theme_sync():
+    if st.get_option("theme.base"):          # theme fixed in config: nothing to detect
+        return
+    with st.container(key="theme_sync_box"):
+        if st.button("Refresh colours", key="theme_sync"):
+            st.session_state["theme_syncs"] = st.session_state.get("theme_syncs", 0) + 1
+        if st.session_state.get("theme_syncs", 0) < 4:   # never loop, whatever the browser reports
+            st.html(THEME_SCRIPT % str(DARK).lower(), unsafe_allow_javascript=True)
+
+
 with st.sidebar:
-    st.caption(f"Database: `{os.path.basename(DB)}` · updated {dt.datetime.fromtimestamp(os.path.getmtime(DB)):%d %b %Y %H:%M}")
+    sidebar()
+    theme_sync()
 nav.run()

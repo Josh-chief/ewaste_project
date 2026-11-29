@@ -4,3 +4,14 @@ maxUploadSize = 20        # MB, for Excel entry sheets
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"   # hide the developer "Deploy" button and menu items from visitors
+
+# Brand green for selected tabs, toggles and buttons. Set per mode (not under [theme]) so the
+# app keeps following each viewer's light/dark setting.
+[theme.light]
+primaryColor = "#00896f"
+
+[theme.dark]
+primaryColor = "#00a888"
