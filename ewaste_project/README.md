@@ -39,19 +39,26 @@ Other people on the same network use the **Network URL** printed in that window 
 
 The site works on phones and tablets as well as computers, in light or dark mode (it follows each viewer's device setting).
 
+**After changing `app.py`, restart the website** (close the window and start it again). It doesn't watch its own files for changes, because doing so made every visitor's first page load 2–3 seconds slower. Changes to the *data* never need a restart.
+
 ### Who can use it
 
 There are **no passwords**. Anyone who can reach the address can view the data, import deliveries and download the whole database. That is fine on the office network. Don't open port 8501 on the router to reach it from the internet; use a VPN instead.
 
 ### The pages
 
-The menu on the left (the `»` button on a phone) has six pages. Below them, **At a glance** shows the all-years total, the current year so far and the date of the last delivery, and the footer shows when the database last changed.
+The menu on the left (the `»` button on a phone) has seven pages. Below them, **At a glance** shows the all-years total, the current year so far and the date of the last delivery, and the footer shows when the database last changed.
 
-**Overview**: the dashboard, from top to bottom:
+**Overview**: the page the site opens on. It has figures and text only, no charts, so it appears in about a second:
 
 - Total devices collected, and the share from each type of organisation (State Corporation, State Department, Public University and so on).
 - Headline figures: the last full year, the current year compared with the same date last year, the number of organisations, the median delivery size, and the last delivery.
-- **Data notes**: known gaps in the data that affect the charts (see *Things to know about the data* below).
+- **Data notes**: known gaps in the data that affect the figures (see *Things to know about the data* below).
+- **Each fiscal year**: devices, organisations and deliveries per year.
+- A link to the charts.
+
+**Charts**: all the charts, on their own page so that only people who want them wait for them to draw (a few seconds):
+
 - Devices each year by type of organisation. Switch between **Devices** and **Share of year** to see the mix without the effect of volume.
 - Organisations each year: new, returning and lapsed. Next to it, **To follow up** lists organisations that delivered last year but not yet this year, largest first, with a CSV download.
 - When in the year devices arrive (average share per month) and a projection for the current year.

@@ -11,6 +11,7 @@ The database path follows ewaste.py: ewaste.db next to this file, or $EWASTE_DB.
 """
 import argparse, contextlib, datetime as dt, glob, html, io, os, re, sqlite3, sys, tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import plotly.express as px
@@ -176,6 +177,20 @@ h1.ew-h1 span {color: #00a888; white-space: nowrap;}
 .ew-legend {display: grid; grid-template-columns: 12px 1fr auto; gap: 7px 10px; align-items: center; font-size: .95rem;}
 .ew-sw {width: 12px; height: 12px; border-radius: 2px;}
 .ew-pct {font-weight: 600; text-align: right; font-variant-numeric: tabular-nums;}
+.ew-bar {display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 2px 0 14px; gap: 2px;}
+.ew-bar span {display: block; min-width: 3px;}
+.ew-yt {width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 6px 0 10px;}
+.ew-yt th {font-size: .85rem; font-weight: 600; opacity: .75; text-align: right; padding: 6px 8px;
+  border-bottom: 1px solid rgba(128,128,128,.3);}
+.ew-yt td {text-align: right; padding: 9px 8px; border-bottom: 1px solid rgba(128,128,128,.14); vertical-align: top;}
+.ew-yt, .ew-yt tr, .ew-yt th, .ew-yt td {border-left: 0 !important; border-right: 0 !important; border-top: 0 !important;}
+.ew-yt tr:last-child td {border-bottom: 0 !important;}
+.ew-yt th:first-child, .ew-yt td:first-child {text-align: left; padding-left: 0; white-space: nowrap;}
+.ew-yt th:last-child, .ew-yt td:last-child {padding-right: 0;}
+.ew-yt td small {display: block; font-size: .8rem; opacity: .7;}
+.ew-yt th:nth-child(2), .ew-yt td.dev {width: 42%; text-align: left;}
+.ew-yt td.dev span {display: block; font-weight: 600;}
+.ew-yt td.dev i {display: block; height: 6px; border-radius: 3px; margin-top: 5px; min-width: 2px;}
 .ew-story {font-weight: 500; line-height: 1.55; margin: 6px 0 10px;}
 .ew-split {font-size: .95rem; line-height: 1.5; margin-top: 10px; padding: 8px 12px; border-radius: 8px;
   background: rgba(0,168,136,.1); border-left: 3px solid #00a888;}
@@ -221,6 +236,8 @@ div[class*="st-key-pair_"] [data-testid="stPlotlyChart"] {max-width: 340px; marg
   [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] {min-height: 2.9rem;}
   .ew-legend {font-size: .9rem; gap: 6px 8px;}
   .ew-story {font-size: .95rem;}
+  .ew-yt th, .ew-yt td {padding-left: 4px; padding-right: 4px; font-size: .9rem;}
+  .ew-yt th {font-size: .75rem;}
 }
 /* ---------- tablets and laptops: Streamlit's 5rem side padding wastes room the charts need */
 @media (min-width: 641px) and (max-width: 1440px) {
@@ -283,8 +300,8 @@ def legend_html(rows, note=None):
     return f'<div style="padding-bottom:12px"><div class="ew-legend">{cells}</div>{extra}</div>'
 
 
-def share_donut(s, cmap, center, sub, key, height=190):
-    """Donut of devices by organisation type, with a legend beside it. Types under 1% fold into 'Smaller types'."""
+def fold_small(s):
+    """Sort by size; fold types under 1% into 'Smaller types' (when there are two or more of them)."""
     s = s[s > 0].sort_values(ascending=False)
     pct = 100 * s / s.sum()
     note = None
@@ -293,6 +310,37 @@ def share_donut(s, cmap, center, sub, key, height=190):
         note = "Smaller types: " + ", ".join(f"{k} {int(v):,}" for k, v in small.items())
         s = pd.concat([s[pct >= 1], pd.Series({"Smaller types": small.sum()})])
         pct = 100 * s / s.sum()
+    return s, pct, note
+
+
+def share_bar_html(s, cmap):
+    """Shares as one stacked bar plus the legend: HTML only, so it shows instantly."""
+    s, pct, note = fold_small(s)
+    colors = [cmap.get(k, OTHER) for k in s.index]
+    bar = "".join(f'<span style="width:{p:.2f}%;background:{c}" title="{html.escape(n)}: {p:.1f}%"></span>'
+                  for n, c, p in zip(s.index, colors, pct))
+    return f'<div class="ew-bar">{bar}</div>' + legend_html(zip(s.index, colors, pct), note)
+
+
+def year_table(summ, last):
+    """Devices, organisations and deliveries per fiscal year, with a bar for scale. HTML only."""
+    top = max(int(summ.devices_delivered.max()), 1)
+    body = ""
+    for r in summ.itertuples():
+        so_far = "" if r.is_complete else f"<small>so far, to {day_mon(last)}</small>"
+        colour = SERIES[0] if r.is_complete else PARTIAL
+        body += (f"<tr><td>FY{r.fiscal_year}{so_far}</td>"
+                 f'<td class="dev"><span>{int(r.devices_delivered):,}</span>'
+                 f'<i style="width:{100 * r.devices_delivered / top:.1f}%;background:{colour}"></i></td>'
+                 f"<td>{int(r.organizations):,}</td><td>{int(r.deliveries):,}</td></tr>")
+    with card("byyear"):
+        html_block('<p class="ew-title">Each fiscal year</p><table class="ew-yt"><thead><tr><th>Year</th><th>Devices</th>'
+                   f"<th>Organisations</th><th>Deliveries</th></tr></thead><tbody>{body}</tbody></table>")
+
+
+def share_donut(s, cmap, center, sub, key, height=190):
+    """Donut of devices by organisation type, with a legend beside it. Types under 1% fold into 'Smaller types'."""
+    s, pct, note = fold_small(s)
     colors = [cmap.get(k, OTHER) for k in s.index]
     fig = go.Figure(go.Pie(labels=list(s.index), values=list(s.values), hole=0.7, sort=False, direction="clockwise",
                            marker=dict(colors=colors, line=dict(color=SURFACE, width=2)), textinfo="none",
@@ -489,20 +537,38 @@ def outlook(d, dated_fys, ytd, row, cur, last):
 
 
 # ================================================================== pages: view
-def page_overview():
+def base():
+    """Figures both the Overview and the Charts page need. The queries are cached, so this is quick."""
     fys = Q("SELECT label, start_date, is_complete FROM fiscal_years ORDER BY fy_id")
     summ = Q("SELECT fiscal_year, is_complete, devices_delivered, organizations, deliveries FROM v_fy_summary ORDER BY fiscal_year")
-    d = Q("SELECT fiscal_year, delivery_date, organization, quantity FROM v_deliveries WHERE delivery_date IS NOT NULL")
     if summ.empty:
-        st.info("No collections in the database yet."); return
+        st.info("No collections in the database yet."); st.stop()
+    d = Q("SELECT fiscal_year, delivery_date, organization, quantity FROM v_deliveries WHERE delivery_date IS NOT NULL")
     d["date"] = pd.to_datetime(d.delivery_date)
     last = d.date.max()
     start = {r.label: pd.Timestamp(r.start_date) for r in fys.itertuples()}
     cur = ew.fy_of(last.date().isoformat())
     dated_fys = [f for f in summ.fiscal_year if f in set(d.fiscal_year)]
     ytd = {f: int(d[(d.fiscal_year == f) & (d.date <= fy_cutoff(start[f], last))].quantity.sum()) for f in dated_fys}
-    prev = dated_fys[dated_fys.index(cur) - 1] if cur in dated_fys and dated_fys.index(cur) > 0 else None
-    cut_label = f"1 Jul – {day_mon(last)}"
+    cats, cmap = category_colors()
+    g = Q("SELECT fiscal_year, category, devices_delivered, organizations FROM v_fy_category")
+    g["share"] = 100 * g.devices_delivered / g.groupby("fiscal_year").devices_delivered.transform("sum")
+    full = summ[summ.is_complete == 1].fiscal_year.tolist()
+    first, latest = summ.fiscal_year.iloc[0], summ.fiscal_year.iloc[-1]
+    return SimpleNamespace(
+        summ=summ, d=d, last=last, start=start, cur=cur, dated_fys=dated_fys, ytd=ytd,
+        prev=dated_fys[dated_fys.index(cur) - 1] if cur in dated_fys and dated_fys.index(cur) > 0 else None,
+        cut_label=f"1 Jul – {day_mon(last)}", cats=cats, cmap=cmap, g=g, row=summ.set_index("fiscal_year"),
+        first=first, latest=latest, full=full,
+        L=full[-1] if full else latest,                    # last full year (or the only year there is)
+        total=int(summ.devices_delivered.sum()))
+
+
+def page_overview():
+    b = base()
+    summ, d, last, start, cur, dated_fys, ytd, prev, cut_label = (b.summ, b.d, b.last, b.start, b.cur, b.dated_fys,
+                                                                   b.ytd, b.prev, b.cut_label)
+    cats, cmap, g, row, first, latest, full, L, total = b.cats, b.cmap, b.g, b.row, b.first, b.latest, b.full, b.L, b.total
 
     n_orgs = int(Q("SELECT COUNT(DISTINCT organization) FROM v_deliveries").iloc[0, 0])
     html_block('<div class="ew-head"><div class="ew-kicker">Overview</div>'
@@ -510,18 +576,9 @@ def page_overview():
                f'<p class="ew-lede">Devices delivered by {n_orgs:,} organisations since FY{summ.fiscal_year.iloc[0]} · '
                f'last delivery {last.day} {last:%b %Y}</p></div>')
 
-    cats, cmap = category_colors()
-    g = Q("SELECT fiscal_year, category, devices_delivered, organizations FROM v_fy_category")
-    g["share"] = 100 * g.devices_delivered / g.groupby("fiscal_year").devices_delivered.transform("sum")
-    row = summ.set_index("fiscal_year")
-    first, latest = summ.fiscal_year.iloc[0], summ.fiscal_year.iloc[-1]
-    full = summ[summ.is_complete == 1].fiscal_year.tolist()
-    L = full[-1] if full else latest                      # last full year (or the only year there is)
-    total = int(summ.devices_delivered.sum())
-
     # ---- hero: all-years total and its mix
     with card("hero"):
-        a, b = st.columns([1.3, 1], vertical_alignment="center")
+        a, c = st.columns([1.3, 1], vertical_alignment="center")
         upto = "" if row.loc[latest, "is_complete"] else f" (to {day_mon(last)})"
         span = f"FY{first} to FY{latest}" if first != latest else f"FY{first}"
         # the delivered totals count a toner cartridge the same as a server; the itemised breakdowns can split them
@@ -533,8 +590,9 @@ def page_overview():
         a.markdown(f'<div class="ew-label">Devices collected, all years</div><div class="ew-hero">{total:,}</div>'
                    f'<div class="ew-sub">{len(summ)} fiscal years, {span}{upto} · {int(summ.deliveries.sum()):,} deliveries</div>{split}',
                    unsafe_allow_html=True)
-        with b:
-            share_donut(g.groupby("category").devices_delivered.sum(), cmap, f"{total:,}", "All years", key="donut_all")
+        with c:   # plain HTML, not a chart: the overview opens without loading any charts
+            html_block('<div class="ew-label" style="margin-bottom:8px">By type of organisation, all years</div>'
+                       + share_bar_html(g.groupby("category").devices_delivered.sum(), cmap))
 
     # ---- headline tiles
     tiles = []
@@ -572,6 +630,23 @@ def page_overview():
         f'<div class="ew-sub">{html.escape(s)}</div></div>' for t, v, s in tiles) + "</div>")
 
     data_notes()
+    year_table(summ, last)
+    with card("more"):
+        html_block('<p class="ew-title">Charts</p><div class="ew-sub" style="margin-bottom:6px">Trends by year and '
+                   'organisation type, new and lapsed organisations, the yearly pattern and outlook, month by month, '
+                   'device mix and the top organisations.</div>')
+        st.page_link(PAGES["View"][1], label="Open the charts", icon=":material/bar_chart:")
+
+
+def page_charts():
+    b = base()
+    summ, d, last, start, cur, dated_fys, ytd, prev, cut_label = (b.summ, b.d, b.last, b.start, b.cur, b.dated_fys,
+                                                                   b.ytd, b.prev, b.cut_label)
+    cats, cmap, g, row, first, latest, full, L, total = b.cats, b.cmap, b.g, b.row, b.first, b.latest, b.full, b.L, b.total
+    html_block('<div class="ew-head"><div class="ew-kicker">Charts</div>'
+               '<h1 class="ew-h1">Trends and breakdowns</h1>'
+               f'<p class="ew-lede">Devices delivered, FY{first} to FY{latest} · last delivery {last.day} {last:%b %Y}</p></div>')
+    theme_sync()      # only this page draws charts, so only it needs the chart colours checked
 
     # ---- devices each year, by organisation type
     with card("years"):
@@ -929,6 +1004,7 @@ if not os.path.exists(DB):
 
 PAGES = {
     "View": [st.Page(page_overview, title="Overview", icon=":material/space_dashboard:", default=True),
+             st.Page(page_charts, title="Charts", icon=":material/bar_chart:", url_path="charts"),
              st.Page(page_deliveries, title="Deliveries", icon=":material/local_shipping:", url_path="deliveries"),
              st.Page(page_orgs, title="Organisations", icon=":material/apartment:", url_path="organisations")],
     "Manage": [st.Page(page_add, title="Add a delivery", icon=":material/add_circle:", url_path="add")],
@@ -1013,5 +1089,4 @@ def theme_sync():
 
 with st.sidebar:
     sidebar()
-    theme_sync()
 nav.run()
