@@ -145,9 +145,10 @@ html {font-size: 18px !important;}
 [data-testid="stWidgetLabel"] p {font-size: 1rem !important; font-weight: 500;}
 [data-baseweb="tab"] p {font-size: 1rem !important;}
 [data-testid="stExpander"] summary p {font-size: 1rem !important;}
-/* ---------- sidebar */
+/* ---------- sidebar. Only widen it while it is open: forcing the width on a collapsed sidebar keeps its
+   310px in the layout and squeezes the page into a strip on tablets. */
 @media (min-width: 641px) {
-  section[data-testid="stSidebar"] {width: 310px !important; min-width: 310px !important;}
+  section[data-testid="stSidebar"][aria-expanded="true"] {width: 310px !important; min-width: 310px !important;}
 }
 [data-testid="stSidebarUserContent"] {padding-top: .25rem;}
 [data-testid="stSidebarHeader"] {height: 2.75rem; min-height: 2.75rem;}
@@ -219,6 +220,24 @@ h1.ew-h1 span {color: #00a888; white-space: nowrap;}
 .st-key-card_month [data-testid="stPlotlyChart"] {overflow-x: auto; -webkit-overflow-scrolling: touch;}
 .st-key-card_month [data-testid="stPlotlyChart"] > div {min-width: 640px;}
 
+/* ---------- columns stack by the room they have, not by screen width. Streamlit only stacks columns
+   below a 640px screen, so on tablets, small laptops or beside an open sidebar, nested columns get
+   crushed. Columns already wrap (flex-wrap); a minimum width makes them wrap onto their own line once
+   they would be narrower than it. min(100%, ...) keeps a lone column from overflowing. */
+[data-testid="stMain"] [data-testid="stColumn"] {min-width: min(100%, 16rem);}
+/* rows of two cards or two charts: each needs ~410px to be readable */
+div[class*="st-key-row_"] > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width: min(100%, 23rem);}
+/* donut + its legend: the legend needs room for "State Corporation 60.9%" on one line */
+div[class*="st-key-pair_"] > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {min-width: min(100%, 8rem);}
+div[class*="st-key-pair_"] > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {min-width: min(100%, 12.5rem);}
+/* a donut stacked above its legend: keep it centred, not stretched across a wide card */
+div[class*="st-key-pair_"] [data-testid="stPlotlyChart"] {max-width: 340px; margin: 0 auto;}
+
+/* ---------- touch screens: there is no hover, and the chart toolbar sits over legends */
+@media (hover: none), (max-width: 1100px) {
+  .modebar-container {display: none !important;}
+}
+
 /* ---------- phones */
 @media (max-width: 640px) {
   html {font-size: 17px !important;}
@@ -232,11 +251,15 @@ h1.ew-h1 span {color: #00a888; white-space: nowrap;}
   .ew-value {font-size: 1.6rem;}
   .ew-label, .ew-sub {font-size: .9rem;}
   [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] {min-height: 2.9rem;}
-  .modebar-container {display: none !important;}   /* chart toolbar covers legends on small screens */
+  .ew-legend {font-size: .9rem; gap: 6px 8px;}
+  .ew-story {font-size: .95rem;}
 }
-/* ---------- tablets and small laptops */
-@media (min-width: 641px) and (max-width: 1100px) {
+/* ---------- tablets and laptops: Streamlit's 5rem side padding wastes room the charts need */
+@media (min-width: 641px) and (max-width: 1440px) {
   [data-testid="stMainBlockContainer"] {padding-left: 1.5rem; padding-right: 1.5rem;}
+}
+@media (min-width: 641px) and (max-width: 1100px) {
+  .ew-tiles {grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));}   /* 3 + 2, not 4 + 1 */
 }
 </style>"""
 
@@ -250,17 +273,26 @@ def card(key):
     return st.container(key="card_" + re.sub(r"\W+", "_", key.lower()))
 
 
+def side_by_side(spec, key, **kw):
+    """st.columns inside a keyed container, so CSS can stack the pair when it has under ~410px each."""
+    with st.container(key="row_" + key):
+        return st.columns(spec, **kw)
+
+
 CHART_FONT = 15   # px; Plotly's default of 12 is hard to read
+# No drag-to-zoom: on a touch screen it swallows the swipe, so a finger that lands on a chart can't
+# scroll the page. Tap still shows the hover values.
+PLOT_CONFIG = {"displaylogo": False, "scrollZoom": False, "doubleClick": False}
 
 
 def style(fig, height=340, legend=True, bargap=0.3):
     fig.update_layout(height=height, margin=dict(l=4, r=4, t=8, b=4), bargap=bargap, barcornerradius=4,
-                      font=dict(size=CHART_FONT), showlegend=legend,
+                      font=dict(size=CHART_FONT), showlegend=legend, dragmode=False,
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, title=None, font=dict(size=CHART_FONT)),
                       hoverlabel=dict(namelength=-1, font=dict(size=CHART_FONT)), xaxis_title=None, yaxis_title=None,
                       paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
-    fig.update_xaxes(showgrid=False, linecolor=GRID, tickfont=dict(size=CHART_FONT - 1))
-    fig.update_yaxes(gridcolor=GRID, zeroline=False, tickformat=",", tickfont=dict(size=CHART_FONT - 1))
+    fig.update_xaxes(showgrid=False, linecolor=GRID, tickformat=",", tickfont=dict(size=CHART_FONT - 1), fixedrange=True)
+    fig.update_yaxes(gridcolor=GRID, zeroline=False, tickformat=",", tickfont=dict(size=CHART_FONT - 1), fixedrange=True)
     return fig
 
 
@@ -269,7 +301,7 @@ def chart(title, fig, data=None, caption=None, key=None):
         html_block(f'<p class="ew-title">{html.escape(title)}</p>')
         if caption:
             st.caption(caption)
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         if data is not None:
             with st.expander("Show table"):
                 st.dataframe(data, hide_index=True, width="stretch")
@@ -302,8 +334,9 @@ def share_donut(s, cmap, center, sub, key, height=190):
                       paper_bgcolor="rgba(0,0,0,0)",
                       annotations=[dict(text=center, x=0.5, y=0.56, showarrow=False, font=dict(size=24, color=TEXT)),
                                    dict(text=sub, x=0.5, y=0.41, showarrow=False, font=dict(size=14, color=MUTED))])
-    a, b = st.columns([1, 1.4], vertical_alignment="center")
-    a.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
+    with st.container(key="pair_" + key):      # CSS puts the legend under the donut when space is short
+        a, b = st.columns([1, 1.4], vertical_alignment="center")
+    a.plotly_chart(fig, width="stretch", config={**PLOT_CONFIG, "displayModeBar": False}, key=key)
     with b:
         html_block(legend_html(zip(s.index, colors, pct), note))
 
@@ -386,7 +419,7 @@ def org_flow(summ, last, row):
     xl = {f: short_fy(f) + (f"<br>to {day_mon(last)}" if partial[f] else "") for f in years}
     fl["x"] = fl.fy.map(xl)
 
-    c1, c2 = st.columns([5, 4])
+    c1, c2 = side_by_side([5, 4], "flow")
     with c1, card("flow"):
         html_block('<p class="ew-title">Organisations each year: new, returning and lapsed</p>')
         st.caption("Returning = delivered in an earlier year too. Lapsed = delivered the year before but not this year "
@@ -399,7 +432,13 @@ def org_flow(summ, last, row):
         fig.update_layout(barmode="relative", hovermode="x unified")
         style(fig, 360, bargap=0.45)
         fig.update_yaxes(zeroline=True, zerolinecolor=MUTED, zerolinewidth=1)
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        # lapsed bars hang below zero, but they are still counts: label both sides as positive numbers
+        reach = max(int((fl.Returning + fl.New).max()), int(-fl.Lapsed.min()), 1)
+        mag = 10 ** max(len(str(reach // 4)) - 1, 0)             # a round step giving about 4 ticks a side
+        step = next(m * mag for m in (1, 2, 5, 10) if reach / (m * mag) <= 4)
+        ticks = range(-step * (-fl.Lapsed.min() // step + 1), step * (reach // step + 2), step)
+        fig.update_yaxes(tickvals=list(ticks), ticktext=[f"{abs(t):,}" for t in ticks])
+        st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         once = int((og.groupby("organization").fiscal_year.nunique() == 1).sum())
         n_all = og.organization.nunique()
         full = [f for f in years if not partial[f]]
@@ -444,7 +483,7 @@ def outlook(d, dated_fys, ytd, row, cur, last):
     dd["fm"] = (dd.date.dt.month + 5) % 12 + 1
     sh = (dd.groupby(["fiscal_year", "fm"]).quantity.sum().unstack().reindex(columns=range(1, 13)).fillna(0))
     sh = 100 * sh.div(sh.sum(axis=1), axis=0)
-    c1, c2 = st.columns([5, 4])
+    c1, c2 = side_by_side([5, 4], "season")
     with c1, card("season"):
         html_block('<p class="ew-title">When in the year devices arrive</p>')
         st.caption(f"Each month's share of the year's devices, FY{done[0]} to FY{done[-1]}. Bar = average; line = lowest to highest year.")
@@ -456,7 +495,7 @@ def outlook(d, dated_fys, ytd, row, cur, last):
                                hovertemplate="%{x}: %{y:.1f}% on average (%{customdata[0]:.0f}–%{customdata[1]:.0f}%)<extra></extra>"))
         style(fig, 320, legend=False, bargap=0.35)
         fig.update_yaxes(ticksuffix="%", tickformat=".0f")
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         q4 = sh[[10, 11, 12]].sum(axis=1)
         html_block(f'<div class="ew-story">April to June brought {q4.min():.0f}–{q4.max():.0f}% of each year\'s devices, '
                    f'and June alone up to {sh[12].max():.0f}%: plan collection and storage capacity for the year end.</div>')
@@ -474,7 +513,7 @@ def outlook(d, dated_fys, ytd, row, cur, last):
                    f'<div class="ew-label">If the rest of the year goes like the last {len(done)}</div>'
                    f'<div class="ew-value">about {round(mid, -2):,.0f}</div>'
                    f'<div class="ew-sub">likely range {round(lo_, -2):,.0f} to {round(hi_, -2):,.0f} devices</div>')
-        html_block('<div class="ew-sub" style="margin-top:14px">'
+        html_block('<div class="ew-sub" style="margin-top:14px; padding-bottom:12px">'
                    f'So far: {ytd[cur]:,} by {day_mon(last)}. After {day_mon(last)}, past years received '
                    + ", ".join(f"{v:,} (FY{f})" for f, v in rest.items()) +
                    '. The projection adds that range to this year\'s total so far. It assumes no unusually large '
@@ -572,7 +611,7 @@ def page_overview():
         st.caption("Each column is one fiscal year." + ("" if row.loc[latest, "is_complete"] else " The last column covers the year so far."))
         mode = st.segmented_control("Measure", ["Devices", "Share of year"], default="Devices",
                                     key="years_mode", label_visibility="collapsed") or "Devices"
-        a, b = st.columns([5, 4], gap="large")
+        a, b = side_by_side([5, 4], "years", gap="large")
         with a:
             xl = {f: short_fy(f) + ("" if row.loc[f, "is_complete"] else f"<br>to {day_mon(last)}") for f in summ.fiscal_year}
             g["x"] = g.fiscal_year.map(xl)
@@ -593,7 +632,7 @@ def page_overview():
                 for f in summ.fiscal_year:
                     fig.add_annotation(x=xl[f], y=int(row.loc[f, "devices_delivered"]), text=f"{int(row.loc[f, 'devices_delivered']):,}",
                                        showarrow=False, yshift=12, font=dict(size=14, color=TEXT))
-            st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+            st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         with b:
             html_block(f'<div class="ew-sub" style="margin:8px 0 4px">Share of devices in FY{L}, by organisation type</div>')
             gl = g[g.fiscal_year == L].set_index("category").devices_delivered
@@ -616,7 +655,7 @@ def page_overview():
     org_flow(summ, last, row)
     outlook(d, dated_fys, ytd, row, cur, last)
 
-    c1, c2 = st.columns(2)
+    c1, c2 = side_by_side(2, "pace")
     # ---- like-for-like
     with c1:
         l = pd.DataFrame({"fy": dated_fys, "units": [ytd[f] for f in dated_fys]})
@@ -684,7 +723,7 @@ def page_overview():
                      f"at or above {cap:,.0f} gets the strongest shade." if capped else ""), key="month")
 
     # ---- device mix and organisations
-    c1, c2 = st.columns(2)
+    c1, c2 = side_by_side(2, "mix")
     with c1, card("mix"):
         html_block('<p class="ew-title">What was collected</p>')
         a, b = st.columns([2, 3])
@@ -703,10 +742,13 @@ def page_overview():
                      color_discrete_sequence=[SERIES[0]])
         fig.update_traces(texttemplate="%{text:,}", textposition="outside", cliponaxis=False,
                           hovertemplate="%{y}<br>%{x:,} devices (%{customdata[0]:.1f}%)<extra></extra>")
-        style(fig, 440, legend=False).update_xaxes(showgrid=True, gridcolor=GRID).update_yaxes(showgrid=False)
+        style(fig, 440, legend=False).update_yaxes(showgrid=False)
+        # every bar carries its value, so the axis numbers only crowd a narrow phone chart
+        fig.update_xaxes(showgrid=True, gridcolor=GRID, showticklabels=False)
         if len(m):
             fig.update_xaxes(range=[0, m.devices.max() * 1.2])     # room for the value labels
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        fig.update_layout(margin_r=48)      # ...and on a narrow phone chart, the margin takes the overflow
+        st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         st.caption("Uses the itemised device counts, which differ slightly from delivered totals in a few collections.")
         with st.expander("Show table"):
             st.dataframe(m, hide_index=True, width="stretch")
@@ -718,7 +760,7 @@ def page_overview():
                          COUNT(DISTINCT fiscal_year) AS years FROM v_deliveries {w}
                   GROUP BY organization ORDER BY devices DESC LIMIT 15""", *([] if not w else [fy_o]))
         # long names would squeeze the bars on a phone; the full name stays in the tooltip and table
-        o["label"] = [n if len(n) <= 30 else n[:28].rstrip() + "…" for n in o.organization]
+        o["label"] = [n if len(n) <= 26 else n[:24].rstrip() + "…" for n in o.organization]
         o.loc[o.label.duplicated(keep=False), "label"] = o.organization
         fig = px.bar(o[::-1], x="devices", y="label", color="category", orientation="h", text="devices",
                      color_discrete_map=cmap, category_orders={"category": cats},
@@ -727,10 +769,11 @@ def page_overview():
                           hovertemplate="%{customdata[0]}<br>%{x:,} devices · %{customdata[1]} deliveries"
                                         " · %{customdata[2]} year(s)<extra>%{fullData.name}</extra>")
         fig.update_yaxes(categoryorder="total ascending", showgrid=False)
-        style(fig, 540).update_xaxes(showgrid=True, gridcolor=GRID)
+        style(fig, 540).update_xaxes(showgrid=True, gridcolor=GRID, showticklabels=False)
         if len(o):
             fig.update_xaxes(range=[0, o.devices.max() * 1.2])
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        fig.update_layout(margin_r=48)      # the longest bar's value label fits on a phone
+        st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         if len(o):
             st.caption(f"These 15 gave {100 * o.devices.sum() / int(Q(f'SELECT SUM(quantity) FROM v_deliveries {w}', *([] if not w else [fy_o])).iloc[0, 0]):.0f}% "
                        f"of devices{'' if not w else ' in FY' + fy_o}. Hover a bar for deliveries and years active.")
