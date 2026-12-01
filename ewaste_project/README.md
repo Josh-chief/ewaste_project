@@ -73,8 +73,8 @@ Hover over a chart (or tap it on a phone) to see exact values. Every chart has a
 
 **Add a delivery**: how new deliveries get in. The website only adds; corrections and deletions are done with `ewaste.py` (see *Add and update* below).
 
-1. Press **Prepare blank entry sheet** and download it. It always has the current organisations and device types.
-2. Fill in one row per delivery: date, organisation (pick from the drop-down), total quantity, and optionally the count per device type. Leave the type blank for an existing organisation; a new organisation needs one. Delete the example row.
+1. Press **Prepare blank entry sheet** and download it. It has the same layout as the FY24-25 collection-details sheet and always has the current device types.
+2. Fill in one row per delivery inside its category's block: organisation (typed; the usual spellings are recognised), delivery date and the count per device type. TOTAL adds them up; if only the total is known, type it over the TOTAL formula. A new organisation is created in the block's category.
 3. Upload the sheet. It's checked straight away and the result is shown. Nothing is written yet.
 4. If the check shows problems, fix them in the sheet and upload it again. If it's clean, press **Import these deliveries**.
 

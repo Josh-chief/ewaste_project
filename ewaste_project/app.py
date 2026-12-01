@@ -913,7 +913,8 @@ def page_orgs():
 def page_add():
     st.title("Add a delivery")
     st.caption("Deliveries are added from the Excel entry sheet, one row per delivery.")
-    st.markdown("1. Download the blank entry sheet and fill one row per delivery.  \n"
+    st.markdown("1. Download the blank entry sheet. Fill one row per delivery inside its category's block "
+                "(organisation, delivery date, device counts).  \n"
                 "2. Upload it here. It's checked first; nothing is written until you press **Import**.")
     if st.button("Prepare blank entry sheet"):
         with tempfile.TemporaryDirectory() as tmp:

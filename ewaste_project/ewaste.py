@@ -365,53 +365,187 @@ def cmd_export(a):
     wb.save(a.file); print(f'Wrote {a.file}')
 
 
+# The entry sheet copies the layout of the 'collection Details FY24-25' sheet in the Grand Summary workbook:
+# a title row, a header row (S/No. | Category | Organization | devices ... | TOTAL), one block of rows per
+# category with a grey TOTAL row under it, and a green TOTAL DEVICES row at the bottom.
+# (label in column B, database category, blank rows in the block, colour of its TOTAL row)
+TEMPLATE_SECTIONS = [('STATE DEPARTMENT', 'State Department', 9, '999999'),
+                     ('STATE CORPORATION', 'State Corporation', 60, '999999'),
+                     ('COUNTIES', 'County Government', 5, '666666'),
+                     ('PUBLIC UNIVERSITIES', 'Public University', 5, '666666'),
+                     ('TVET', 'TVET', 5, '666666'),
+                     ('PRIVATE SECTOR', 'Private Sector', 6, '666666')]
+# device column headings in the order the source sheet uses them
+TEMPLATE_DEVICE_HEADERS = ['CPU', 'UPS', 'MONITORS', 'LAPTOP', 'WATER TONER', 'PRINTER', 'CATRIDGES', 'ROUTER', 'KEYBOARD', 'MOUSE', 'BLENDER',
+                           'COMPAQ DRIVE', 'SCANNER', 'LAPTOP CHARGERS', 'HEADSET', 'TELEPHONE SETS', 'CONTROLLER', 'MICROWAVE', 'PROJECTOR',
+                           'PHOTOCOPIER', 'FRIDGE', 'AIR CONDITIONER', 'SHREDDER', 'SWITCH BOARDS', 'FIREWALL', 'POWER STRIP', 'INTERNET DEVICES',
+                           'SERVER', 'ASSORTED CABLES', 'SPEAKER', 'EARTH CABLE', 'PRINTER FINISHER', 'PATCH PANEL', 'VCR', 'FAN', 'MONEY COUNTER',
+                           'DVD PLAYER', 'FAX MACHINE', 'CALCULATORS', 'BATTERY', 'POWER UNIT', 'SWITCH', 'STAPLERS', 'HUB', 'COOKER', 'DISPENSER',
+                           'TONERS', 'PROJECTOR STAND', 'WIFI ACCESS POINT', 'PBX MACHINE', 'CABINET', 'TV', 'TYPEWRITER', 'HEATER', 'MOTHERBOARD',
+                           'LAPTOP ADAPTORS', 'DIGITAL CONF SYSTEM', 'DECODER', 'MODEM', 'SERVER RAIL', 'BIOMERTIC HANDPUNCH', 'BLOWER',
+                           'LAMP STANDS', 'CAMERA', 'MOUTH PIECES', 'BINDING MACHINE', 'TV DECODER']
+TEMPLATE_FIXED = ['S/No.', 'Category', 'Organization', 'Delivery Date']
+
+
+def device_type_of(con, name):
+    k = akey(name)
+    r = (con.execute('SELECT device_type_id FROM device_aliases WHERE alias=?', (k,)).fetchone()
+         or con.execute('SELECT device_type_id FROM device_types WHERE lower(name)=?', (k,)).fetchone())
+    return r[0] if r else None
+
+
 def template_device_columns(con):
-    # the device types most used in the data come first, then the rest alphabetically
-    return [r[0] for r in con.execute("""SELECT t.name FROM device_types t LEFT JOIN collection_items ci USING(device_type_id) WHERE t.name <> 'Other / Unmapped'
-                                          GROUP BY t.device_type_id ORDER BY COUNT(ci.collection_id) DESC, t.name""")]
+    # the source sheet's own headings (those the database recognises), then any device type they don't cover
+    cols, covered = [], set()
+    for h in TEMPLATE_DEVICE_HEADERS:
+        t = device_type_of(con, h)
+        if t is not None: cols.append(h); covered.add(t)
+    for tid, name in con.execute("SELECT device_type_id, name FROM device_types WHERE name <> 'Other / Unmapped' ORDER BY name"):
+        if tid not in covered: cols.append(name.upper())
+    return cols
+
+
+def section_category(label):
+    k = akey(label)
+    for lab, cat, _, _ in TEMPLATE_SECTIONS:
+        if k in (akey(lab), akey(cat)): return cat
+    return None
 
 
 def cmd_template(a):
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.worksheet.datavalidation import DataValidation
-    from openpyxl.utils import get_column_letter
+    from openpyxl.utils import get_column_letter as L
     con = connect(a.db, True); wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'NewDeliveries'
     devs = template_device_columns(con)
-    head = ['delivery_date', 'organization', 'category', 'site', 'quantity', 'notes'] + devs
-    ws.append(head)
-    ws.append(['2026-11-26', 'ICT Authority', '', '', 80, 'EXAMPLE - delete this row', 30, 30, 20])
+    head = TEMPLATE_FIXED + devs + ['TOTAL']
+    nf, d0 = len(TEMPLATE_FIXED), len(TEMPLATE_FIXED) + 1          # first device column
+    d1, tc = d0 + len(devs) - 1, d0 + len(devs)                     # last device column, TOTAL column
+    D0, D1 = L(d0), L(d1)
+    thin = Side(style='thin'); box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    fill = lambda c: PatternFill('solid', fgColor=c)
+    top_c, top_l = Alignment(horizontal='center', vertical='top'), Alignment(horizontal='left', vertical='top')
+
+    def style(r, c, bold=False, colour=None, align=top_c, size=11):
+        x = ws.cell(r, c); x.border = box; x.alignment = align; x.font = Font(bold=bold, size=size)
+        if colour: x.fill = fill(colour)
+        return x
+
+    # row 1: title across the sheet; row 2: column headings
+    ws.cell(1, 1, 'DEVICE COLLECTION'); ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=tc)
+    for c in range(1, tc + 1): style(1, c)
     for c, h in enumerate(head, 1):
-        x = ws.cell(1, c); x.font = Font(bold=True, color='FFFFFF'); x.fill = PatternFill('solid', fgColor='1F4E5F' if c <= 6 else '4A7C59'); x.alignment = Alignment(wrap_text=True, vertical='center')
-        ws.column_dimensions[get_column_letter(c)].width = 16 if c > 6 else (34 if c == 2 else 14)
-    ws.row_dimensions[1].height = 48; ws.freeze_panes = 'C2'
-    lists = wb.create_sheet('Lists')
-    cats = [r[0] for r in con.execute('SELECT name FROM org_categories ORDER BY sort_order')]
-    orgs = [r[0] for r in con.execute('SELECT name FROM organizations ORDER BY name')]
-    for i, v in enumerate(cats, 1): lists.cell(i, 1, v)
-    for i, v in enumerate(orgs, 1): lists.cell(i, 2, v)
-    lists.cell(1, 4, 'category'); lists.cell(1, 5, 'organization')
-    lists.column_dimensions['B'].width = 60
-    dv = DataValidation(type='list', formula1=f'=Lists!$A$1:$A${len(cats)}', allow_blank=True); ws.add_data_validation(dv); dv.add('C2:C500')
-    dv2 = DataValidation(type='list', formula1=f'=Lists!$B$1:$B${len(orgs)}', allow_blank=True, showErrorMessage=False); ws.add_data_validation(dv2); dv2.add('B2:B500')
-    info = wb.create_sheet('Instructions', 0)
+        style(2, c, True, '00FFFF' if c == tc else '3C78D8', top_l if c in (2, 3) else top_c).value = h
+
+    r, subtotals, data_rows = 3, [], []
+    for n, (label, _, rows, colour) in enumerate(TEMPLATE_SECTIONS, 1):
+        first, last = r, r + rows - 1
+        for rr in range(first, last + 1):
+            for c in range(1, tc + 1): style(rr, c, bold=c in (2, 3, tc), align=top_l if c in (2, 3) else top_c)
+            ws.cell(rr, nf).number_format = 'yyyy-mm-dd'
+            ws.cell(rr, tc, f'=SUM({D0}{rr}:{D1}{rr})')
+        ws.cell(first, 1, n); ws.cell(first, 2, label)
+        if rows > 1:
+            ws.merge_cells(start_row=first, start_column=1, end_row=last, end_column=1)
+            ws.merge_cells(start_row=first, start_column=2, end_row=last, end_column=2)
+        data_rows.append((first, last))
+        r = last + 1                                                 # the block's TOTAL row
+        for c in range(1, tc + 1): style(r, c, bold=True, colour=None if c == 1 else colour, size=14 if c == tc else 11)
+        ws.cell(r, 2, 'TOTAL'); ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=nf)
+        for c in range(d0, tc + 1): ws.cell(r, c, f'=SUM({L(c)}{first}:{L(c)}{last})')
+        subtotals.append(r); r += 1
+    for c in range(1, tc + 1): style(r, c, bold=True, colour='70AD47', size=14 if c in (1, tc) else 11)
+    ws.cell(r, 1, 'TOTAL DEVICES'); ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=nf)
+    for c in range(d0, tc + 1): ws.cell(r, c, '=' + '+'.join(f'{L(c)}{s}' for s in subtotals))
+
+    ws.column_dimensions['A'].width = 7; ws.column_dimensions['B'].width = 19.71
+    ws.column_dimensions['C'].width = 63.14; ws.column_dimensions[L(nf)].width = 13
+    for c in range(d0, tc + 1): ws.column_dimensions[L(c)].width = max(9, min(24, len(head[c - 1]) + 3))
+    ws.freeze_panes = ws.cell(3, d0).coordinate
+
+    rng = lambda c: ' '.join(f'{c}{f}:{c}{l}' for f, l in data_rows)
+    dvd = DataValidation(type='date', operator='greaterThan', formula1='36526', allow_blank=True, error='Enter a date, e.g. 2026-11-26'); ws.add_data_validation(dvd); dvd.sqref = rng(L(nf))
+    dvn = DataValidation(type='whole', operator='greaterThanOrEqual', formula1='0', allow_blank=True, error='Enter a whole number of devices'); ws.add_data_validation(dvn)
+    dvn.sqref = ' '.join(f'{D0}{f}:{D1}{l}' for f, l in data_rows)
+
+    info = wb.create_sheet('Instructions')
     for line in ['E-WASTE DELIVERIES - ENTRY SHEET', '',
-                 '1. One row per delivery (use the NewDeliveries sheet). Delete the example row.',
-                 '2. delivery_date as YYYY-MM-DD (or dd/mm/yyyy). The fiscal year is worked out from the date (July-June).',
-                 '3. organization: pick from the drop-down (Lists sheet) - the usual spellings are also recognised. Brand-new organisations need a category.',
-                 '4. category: leave blank for existing organisations (their usual category is used) or choose one.',
-                 '5. quantity = total devices delivered. Device columns (green) are optional counts by device type; they should add up to quantity.',
+                 '1. Use the NewDeliveries sheet. Write each delivery on an empty row inside the block of its category',
+                 '   (STATE DEPARTMENT, STATE CORPORATION, COUNTIES, PUBLIC UNIVERSITIES, TVET, PRIVATE SECTOR). One row per delivery.',
+                 '   Need more rows? Insert them inside the block (not on the grey TOTAL row) so the totals and the category stay right.',
+                 '2. Organization: type the name - the usual spellings are recognised. New names are created in the block\'s category.',
+                 '3. Delivery Date: YYYY-MM-DD (or dd/mm/yyyy). The fiscal year is worked out from the date (July-June).',
+                 '4. Type the number of each device under its column. TOTAL adds them up and is the quantity delivered.',
+                 '   If you only know the total, type it over the TOTAL formula on that row.',
+                 '5. Leave the grey TOTAL rows and the green TOTAL DEVICES row as they are.',
                  '6. Check first (dry run):   python3 ewaste.py import-xlsx <this file>',
                  '   Apply to the database:   python3 ewaste.py import-xlsx <this file> --commit']:
         info.append([line])
-    info['A1'].font = Font(bold=True, size=14); info.column_dimensions['A'].width = 120
+    info['A1'].font = Font(bold=True, size=14); info.column_dimensions['A'].width = 130
     wb.save(a.file); print(f'Wrote {a.file}  ({len(devs)} device columns)')
+
+
+def find_section_header(ws):
+    for r in range(1, min(ws.max_row, 10) + 1):
+        if akey(ws.cell(r, 1).value or '') == 's/no.' and akey(ws.cell(r, 3).value or '') == 'organization':
+            return r
+    return None
+
+
+def read_section_sheet(con, ws, hr):
+    """Rows of the category-block entry sheet -> (row, date, org, category, site, qty, items, note, exists) plans + errors."""
+    head = [str(c.value).strip() if c.value is not None else '' for c in ws[hr]]
+    hk = [akey(h) for h in head]
+    if 'delivery date' not in hk: sys.exit("The entry sheet has no 'Delivery Date' column - download a fresh blank sheet.")
+    ci, di = hk.index('organization'), hk.index('delivery date')
+    ti = hk.index('total') if 'total' in hk else None
+    dev_cols, unknown = {}, []
+    for i, h in enumerate(head):
+        if i <= di or i == ti or not h: continue
+        t = device_type_of(con, h)
+        if t is None: unknown.append(h)
+        else: dev_cols[i] = t
+    if unknown: sys.exit(f"Device column(s) not recognised: {', '.join(unknown)}. Teach them with  ewaste.py alias device <heading> <device type>")
+    plans, errors, cat = [], [], None
+    for n, row in enumerate(ws.iter_rows(min_row=hr + 1, values_only=True), hr + 1):
+        row = list(row) + [None] * (len(head) - len(row))
+        a_, b_ = akey(row[0] or ''), akey(row[1] or '')
+        if a_.startswith('total') or b_.startswith('total'): continue       # TOTAL rows and the TOTAL DEVICES row
+        if b_:
+            cat = section_category(b_)
+            if not cat: errors.append(f"row {n}: unknown category '{row[1]}'"); continue
+        org = str(row[ci]).strip() if row[ci] not in (None, '') else ''
+        items = {}
+        try:
+            for i, t in dev_cols.items():
+                v = row[i]
+                if v not in (None, '', 0): items[t] = items.get(t, 0) + int(v)
+        except (TypeError, ValueError): errors.append(f'row {n}: device counts must be whole numbers'); continue
+        tot = row[ti] if ti is not None and isinstance(row[ti], (int, float)) else 0
+        if not org and not items and not tot and row[di] in (None, ''): continue   # empty row
+        try:
+            if not org: raise ValueError('device counts or a date but no organization')
+            d = row[di]
+            if d in (None, ''): raise ValueError(f"'{org}' has no Delivery Date")
+            d = d.date().isoformat() if hasattr(d, 'date') else parse_date(str(d))
+            qty = int(tot) if tot else sum(items.values())
+            if qty <= 0: raise ValueError(f"'{org}' has no device counts or TOTAL")
+            if not cat: raise ValueError('row is above the first category block')
+            exists = con.execute('SELECT 1 FROM organization_aliases WHERE alias=? UNION SELECT 1 FROM organizations WHERE lower(name)=?', (akey(org), akey(org))).fetchone()
+            plans.append((n, d, org, cat, None, qty, items, None, bool(exists)))
+        except (ValueError, SystemExit) as e: errors.append(f'row {n}: {e}')
+    return plans, errors
 
 
 def cmd_import(a):
     import openpyxl
     con = connect(a.db); wb = openpyxl.load_workbook(a.file, data_only=True)
     ws = wb['NewDeliveries'] if 'NewDeliveries' in wb.sheetnames else wb.worksheets[0]
+    hr = find_section_header(ws)
+    if hr:
+        plans, errors = read_section_sheet(con, ws, hr)
+        import_plans(con, a, plans, errors); return
     head = [str(c.value).strip() if c.value is not None else '' for c in ws[1]]
     need = {'delivery_date', 'organization', 'quantity'}
     if not need <= set(head): sys.exit(f'Missing columns: {need - set(head)}')
@@ -434,6 +568,10 @@ def cmd_import(a):
             plans.append((n, d, org, cat, g('site'), qty, items, g('notes'), bool(exists)))
         except SystemExit as e: errors.append(f'row {n}: {e}')
         except Exception as e: errors.append(f'row {n}: {e}')
+    import_plans(con, a, plans, errors)
+
+
+def import_plans(con, a, plans, errors):
     for n, d, org, cat, site, qty, items, note, exists in plans:
         s = sum(items.values()); flag = '' if not items or s == qty else f'  [!] items add to {s}, quantity {qty}'
         print(f"row {n}: {d} (FY{fy_of(d)})  {org}{'' if exists else '  (NEW organisation, ' + str(cat) + ')'}  qty {qty}  {len(items)} device types{flag}")
