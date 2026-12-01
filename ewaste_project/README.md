@@ -1,20 +1,148 @@
 # E-waste collections database
 
-Built from `Grand_Summary_of_Devices_Collected_1.xlsx` (16 sheets, FY2022-23 to FY2026-27, deliveries to 23 Nov 2026).
+Records of the e-waste that organisations deliver to ICT Authority, built from `Grand_Summary_of_Devices_Collected_1.xlsx` (16 sheets, FY2022-23 to FY2026-27, deliveries to 23 Nov 2026).
+
+There are three ways in:
+
+- **The website** (`app.py`): for everyone. Look at the figures, search deliveries, add new ones from an Excel sheet, download exports.
+- **The command line** (`ewaste.py`): for the person who maintains the data. Everything the website does, plus corrections and deletions.
+- **The notebook** (`ewaste_analysis.ipynb`): the same charts as the website, for analysis in Jupyter.
+
+All three read and write the same file, `ewaste.db`.
 
 | File | What it is |
-|---|---|
-| `ewaste.db` | The database (SQLite, one file). Back this file up. |
-| `ewaste.py` | Command-line tool to retrieve, add, update, delete, import and export. Python 3 only; Excel import/export also needs `openpyxl`. |
-| `app.py`, `run_app.bat`, `.streamlit/` | The web app (see *The web app* below). |
+| --- | --- |
+| `ewaste.db` | The database (SQLite, one file). **Back this file up.** |
+| `app.py` | The website. |
+| `run_app.bat` | Double-click to start the website. |
+| `.streamlit/config.toml` | Website settings: port 8501, upload limit, brand colours. |
+| `ewaste.py` | Command-line tool to retrieve, add, update, delete, import and export. Python 3; Excel import/export also needs `openpyxl`. |
 | `schema.sql` | Table, trigger and view definitions, for reference or to rebuild an empty database. |
-| `ewaste_entry_template.xlsx` | Blank Excel sheet for entering new deliveries in bulk (one row per delivery, one column per device type). |
-| `ewaste_export.xlsx` | Snapshot of the main tables and summaries, for Excel or Power BI. |
-| `ewaste_analysis.ipynb` | Jupyter notebook that reads `ewaste.db` and draws the trend charts (yearly totals, like-for-like comparison, organisation-type donuts, pace, monthly heatmap, device mix, organisations, reconciliation). Saved with its charts already drawn. |
-| `requirements.txt` | Packages the notebook needs. |
-| `etl/` | The scripts that built the database from the workbook, and that export the dashboard tables. |
+| `ewaste_analysis.ipynb` | Jupyter notebook that reads `ewaste.db` and draws the trend charts. Saved with its charts already drawn. |
+| `requirements.txt` | Python packages for the website and the notebook. |
+| `etl/` | The scripts that built the database from the original workbook. |
 
-Keep `ewaste.db` and `ewaste.py` in the same folder. All commands below run from that folder.
+Keep `ewaste.db`, `ewaste.py` and `app.py` in the same folder. All commands below run from that folder.
+
+## The website
+
+### Starting it
+
+```shell
+pip install -r requirements.txt       # once
+python -m streamlit run app.py        # or double-click run_app.bat
+```
+
+It opens in your browser at <http://localhost:8501>. The window that opens must stay open: closing it stops the website.
+
+Other people on the same network use the **Network URL** printed in that window (for example <http://192.168.100.2:8501>). Allow Python through Windows Firewall the first time you're asked. The address changes if this computer gets a new IP address, so check the window if a link stops working.
+
+The site works on phones and tablets as well as computers, in light or dark mode (it follows each viewer's device setting).
+
+### Who can use it
+
+There are **no passwords**. Anyone who can reach the address can view the data, import deliveries and download the whole database. That is fine on the office network. Don't open port 8501 on the router to reach it from the internet; use a VPN instead.
+
+### The pages
+
+The menu on the left (the `»` button on a phone) has six pages. Below them, **At a glance** shows the all-years total, the current year so far and the date of the last delivery, and the footer shows when the database last changed.
+
+**Overview**: the dashboard, from top to bottom:
+
+- Total devices collected, and the share from each type of organisation (State Corporation, State Department, Public University and so on).
+- Headline figures: the last full year, the current year compared with the same date last year, the number of organisations, the median delivery size, and the last delivery.
+- **Data notes**: known gaps in the data that affect the charts (see *Things to know about the data* below).
+- Devices each year by type of organisation. Switch between **Devices** and **Share of year** to see the mix without the effect of volume.
+- Organisations each year: new, returning and lapsed. Next to it, **To follow up** lists organisations that delivered last year but not yet this year, largest first, with a CSV download.
+- When in the year devices arrive (average share per month) and a projection for the current year.
+- Like-for-like (1 July to the latest delivery date, each year), the running total through each year, and a month-by-month grid.
+- What was collected (device groups or the top 15 device types, with or without consumables such as toner and cables), and the top 15 organisations. Each has its own fiscal-year picker.
+
+Hover over a chart (or tap it on a phone) to see exact values. Every chart has a **Show table** link with the numbers behind it.
+
+**Deliveries**: every delivery, newest first. Filter by fiscal year, organisation type, part of an organisation or site name, and date range. Click a row to see that collection's deliveries and device breakdown underneath. **Download as CSV** saves what the filters show.
+
+**Organisations**: every organisation with its usual type, first and latest year, years active, total devices, and devices per fiscal year. Type in **Search** to narrow it down. Downloadable as CSV.
+
+**Add a delivery**: how new deliveries get in. The website only adds; corrections and deletions are done with `ewaste.py` (see *Add and update* below).
+
+1. Press **Prepare blank entry sheet** and download it. It always has the current organisations and device types.
+2. Fill in one row per delivery: date, organisation (pick from the drop-down), total quantity, and optionally the count per device type. Leave the type blank for an existing organisation; a new organisation needs one. Delete the example row.
+3. Upload the sheet. It's checked straight away and the result is shown. Nothing is written yet.
+4. If the check shows problems, fix them in the sheet and upload it again. If it's clean, press **Import these deliveries**.
+
+Each delivery becomes a new collection in the fiscal year its date falls in. The figures across the site update immediately.
+
+**Checks & history**: four tabs:
+
+- **Integrity checks**: automatic tests of the data (every collection has a delivery, dates fall inside their fiscal year, no duplicate deliveries, and so on).
+- **Change history**: every change made through the website or `ewaste.py`, newest first, with the old and new values.
+- **Data-quality notes**: the judgement calls made when the original workbook was loaded.
+- **Reconciliation**: the database totals compared with the printed Grand Summary, by year and organisation type.
+
+**Export**:
+
+- **Prepare Excel export**: a workbook with deliveries, device items and all the summary tables, for Excel or Power BI. It's made fresh from the current data each time.
+- **Download ewaste.db**: a complete copy of the database.
+
+### Backups
+
+Before writing to the database the website copies it into a `backups/` folder next to `ewaste.db`. It makes a copy before every import, and otherwise at most once an hour. It keeps the latest 60. To undo a bad import, stop the website, copy the backup you want over `ewaste.db`, and start it again. Or remove the rows with `ewaste.py delete`.
+
+### Changes made elsewhere
+
+Changes made with `ewaste.py`, or by copying a new `ewaste.db` into place, show up the next time a page loads. There's no need to restart the website.
+
+## The command line (`ewaste.py`)
+
+### Retrieve
+
+```shell
+python ewaste.py summary                         # devices per fiscal year
+python ewaste.py summary --by category           # or --by month
+python ewaste.py deliveries --fy 2025-26 --org kengen
+python ewaste.py orgs
+python ewaste.py devices --fy 2025-26 --no-consumables
+python ewaste.py show 120                        # one collection: deliveries and device breakdown
+python ewaste.py query "SELECT * FROM v_fy_category"     # any read-only SELECT
+python ewaste.py export-xlsx ewaste_export.xlsx  # the same workbook as the website's Export page
+```
+
+### Add and update
+
+One delivery:
+
+```shell
+python ewaste.py add --date 2026-11-25 --org "ICT Authority" --qty 80 --item CPU=30 --item Monitors=30 --item UPS=20
+```
+
+Many deliveries: make a blank entry sheet, fill it in, then import it. This is the same sheet and the same checks as the website's Add page.
+
+```shell
+python ewaste.py template new_deliveries.xlsx
+python ewaste.py import-xlsx new_deliveries.xlsx            # dry run: shows what would change
+python ewaste.py import-xlsx new_deliveries.xlsx --commit   # applies it
+```
+
+Corrections:
+
+```shell
+python ewaste.py update-delivery 280 --qty 85
+python ewaste.py update-collection 120 --category "State Corporation"
+python ewaste.py set-item 120 --item Laptop=12              # 0 removes a device type
+python ewaste.py delete delivery 280 --yes
+python ewaste.py alias org "Kenya Power" "Kenya Power and Lighting Company"   # teach a new spelling (device or org)
+python ewaste.py add-device-type "Smart Board" "Audio-Visual"                  # add a device type (--consumable if it is one)
+```
+
+Run `python ewaste.py <command> --help` for every option. The command line doesn't make backups, so copy `ewaste.db` before large changes.
+
+### Check
+
+```shell
+python ewaste.py check      # integrity checks, breakdown-vs-delivered variances, reconciliation to the printed summary
+python ewaste.py quality    # the data-quality log
+```
 
 ## How the data is organised
 
@@ -22,99 +150,35 @@ Keep `ewaste.db` and `ewaste.py` in the same folder. All commands below run from
 - **deliveries**: dated drop-offs that make up a collection. A collection's `delivered_qty` is kept equal to the sum of its deliveries automatically.
 - **collection_items**: device-type counts for a collection (57 standard types in 13 groups, e.g. Desktop / CPU, Laptop, UPS, Monitor).
 - **organizations** (134, each with a category such as State Corporation) and **organization_aliases**; **device_types** and **device_aliases**. Aliases map the many spellings in the workbook to one name, and you can teach the tool new ones.
-- **audit_log** records every change made through `ewaste.py`; **data_quality_log** records every judgement call made while loading the workbook.
+- **audit_log** records every change, from the website or `ewaste.py`; **data_quality_log** records every judgement call made while loading the workbook.
 - Fiscal years run 1 July to 30 June.
 
 Ready-made views for analysis: `v_fy_summary`, `v_fy_category`, `v_monthly`, `v_org_totals`, `v_device_fy`, `v_deliveries`, `v_items`, `v_collection_check`, `v_reconciliation`.
 
-## Retrieve
-
-```
-python3 ewaste.py summary                         # devices per fiscal year
-python3 ewaste.py summary --by category           # or --by month
-python3 ewaste.py deliveries --fy 2025-26 --org kengen
-python3 ewaste.py orgs
-python3 ewaste.py devices --fy 2025-26 --no-consumables
-python3 ewaste.py show 120                        # one collection: deliveries and device breakdown
-python3 ewaste.py query "SELECT * FROM v_fy_category"     # any read-only SELECT
-python3 ewaste.py export-xlsx ewaste_export.xlsx
-```
-
-## Add and update
-
-One delivery:
-
-```
-python3 ewaste.py add --date 2026-11-25 --org "ICT Authority" --qty 80 --item CPU=30 --item Monitors=30 --item UPS=20
-```
-
-Many deliveries: fill `ewaste_entry_template.xlsx`, then
-
-```
-python3 ewaste.py import-xlsx new_deliveries.xlsx            # dry run: shows what would change
-python3 ewaste.py import-xlsx new_deliveries.xlsx --commit   # applies it
-```
-
-Corrections:
-
-```
-python3 ewaste.py update-delivery 280 --qty 85
-python3 ewaste.py update-collection 120 --category "State Corporation"
-python3 ewaste.py set-item 120 --item Laptop=12              # 0 removes a device type
-python3 ewaste.py delete delivery 280 --yes
-python3 ewaste.py alias org "Kenya Power" "Kenya Power and Lighting Company"   # teach a new spelling (device or org)
-python3 ewaste.py add-device-type "Smart Board" "Audio-Visual"                  # add a device type (--consumable if it is one)
-```
-
-Run `python3 ewaste.py <command> --help` for every option. Copy `ewaste.db` before large imports.
-
-## Check
-
-```
-python3 ewaste.py check      # integrity checks, breakdown-vs-delivered variances, reconciliation to the printed summary
-python3 ewaste.py quality    # the data-quality log
-```
-
 ## Things to know about the data
 
-- **Two totals.** The dated delivery list adds up to 47,955 devices; the printed Grand Summary adds up to 47,917. The difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list; `check` shows the category-level differences.
+- **Two totals.** The dated delivery list adds up to 47,955 devices; the printed Grand Summary adds up to 47,917. The difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list; `check` and the website's Reconciliation tab show the differences by organisation type.
 - **FY2022-23 has no delivery dates**, so monthly and within-year views start in FY2023-24.
 - **Date repairs.** 12 FY2024-25 dates that Excel stored with day and month swapped were swapped back, and one year typo ('27th March 2025' in FY2023-24) was read as 2024. Cells with several dates use the first date. The original value is kept in `deliveries.date_as_recorded`.
 - **Breakdown vs delivered.** In 16 collections the device-type counts do not add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana -49). Both figures are kept; `v_collection_check` lists them.
 - A stray figure of 5,260 in the printed Summary sheet disagrees with that column's total of 5,008; the database uses 5,008.
 
-## Rebuild or refresh
-
-- Rebuild from the workbook: edit `SRC` at the top of `etl/extract_deliveries.py` and `etl/extract_breakdown.py`, then `cd etl && python3 build_db.py ../ewaste.db`. This replaces the database, so changes made through `ewaste.py` are lost.
-- Dashboard tables: `python3 etl/export_dashboard_data.py ewaste.db` writes the JSON files the trend dashboard reads, into `etl/dash_data/`.
-
-## The web app
-
-`app.py` is a website on top of the same database: an overview dashboard, searchable deliveries and organisations, a page to add deliveries from the Excel entry sheet, the checks and change history, and Excel export. It uses the same functions as `ewaste.py`, so every change is validated the same way and recorded in `audit_log`.
-
-```
-pip install -r requirements.txt
-python -m streamlit run app.py        # or double-click run_app.bat
-```
-
-It opens at http://localhost:8501. Other people on the same network open the **Network URL** it prints (for example http://192.168.100.2:8501). Allow Python through Windows Firewall when asked. The site works only while that window is open on this computer.
-
-- **Passwords.** Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and set `edit_password` (for the Manage pages and the database download) and, if you want, `view_password` (for the whole site). Without them anyone who can reach the address can view and edit. Restart the app after changing them.
-- **Backups.** Before changes the app copies the database into `backups/`: before every import, and otherwise at most once an hour. It keeps the latest 60.
-- **Don't expose it to the internet directly.** It is meant for the office network. To reach it from outside, put it behind a VPN or a login service rather than opening the port on the router.
-
 ## The analysis notebook
 
 `ewaste_analysis.ipynb` must sit in the same folder as `ewaste.db` and `ewaste.py`.
 
-```
+```shell
 pip install -r requirements.txt
 jupyter notebook ewaste_analysis.ipynb
 ```
 
-(or open it in VS Code). It opens with the charts already drawn; *Run All* redraws everything from the current database, so add deliveries with `ewaste.py` (the last section of the notebook has a helper for that) and re-run it to refresh the charts.
+(or open it in VS Code). It opens with the charts already drawn; *Run All* redraws everything from the current database.
+
+## Rebuilding from the workbook
+
+Edit `SRC` at the top of `etl/extract_deliveries.py` and `etl/extract_breakdown.py` to point at the workbook, then `cd etl && python build_db.py ../ewaste.db`. This replaces the database, so everything added or corrected since (through the website or `ewaste.py`) is lost.
 
 ## Working with it in other tools
 
 - **DB Browser for SQLite** (free) opens `ewaste.db` for point-and-click browsing and editing. Edits made there bypass the audit log.
-- **Excel / Power BI**: use `ewaste_export.xlsx`, or connect through the SQLite ODBC driver and read the `v_` views.
+- **Excel / Power BI**: use the workbook from the Export page, or connect through the SQLite ODBC driver and read the `v_` views.

@@ -6,12 +6,10 @@ E-waste collections - web app (Streamlit).
 Reads and writes ewaste.db through the same functions as ewaste.py, so the
 validation, alias matching and audit trail are identical to the command line.
 
-Optional passwords (environment variables, or .streamlit/secrets.toml):
-    EWASTE_VIEW_PASSWORD / view_password   - needed to open the site at all
-    EWASTE_EDIT_PASSWORD / edit_password   - needed for the Manage pages
+The site is open: anyone who can reach it can view, import and download.
 The database path follows ewaste.py: ewaste.db next to this file, or $EWASTE_DB.
 """
-import argparse, contextlib, datetime as dt, glob, hmac, html, io, os, re, sqlite3, sys, tempfile
+import argparse, contextlib, datetime as dt, glob, html, io, os, re, sqlite3, sys, tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -46,33 +44,6 @@ PARTIAL = "#1757ac" if DARK else "#9dc8f7"
 BLUES = (["#1a2233", "#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#6aabf1", "#b6d5f8"] if DARK else
          ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"])
 MON = ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun"]
-
-
-# ------------------------------------------------------------------ settings / access
-def secret(name):
-    v = os.environ.get("EWASTE_" + name.upper())
-    if v:
-        return v
-    try:
-        return st.secrets.get(name)
-    except Exception:
-        return None
-
-
-def unlocked(key, prompt):
-    """True when no password is configured for `key`, or the user has entered it this session."""
-    pw = secret(key)
-    if not pw or st.session_state.get(key + "_ok"):
-        return True
-    with st.form(key + "_form"):
-        st.write(prompt)
-        entered = st.text_input("Password", type="password")
-        if st.form_submit_button("Unlock"):
-            if hmac.compare_digest(entered.encode(), str(pw).encode()):
-                st.session_state[key + "_ok"] = True
-                st.rerun()
-            st.error("Wrong password.")
-    return False
 
 
 # ------------------------------------------------------------------ data access
@@ -182,9 +153,6 @@ html {font-size: 18px !important;}
 .sb-foot {font-size: .9rem; line-height: 1.6; opacity: .8; margin: 22px 6px 8px; padding-top: 14px;
   border-top: 1px solid rgba(128,128,128,.2);}
 .sb-foot code {font-size: .85rem;}
-.sb-dot {display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px;}
-.sb-dot.ok {background: #00a888;}
-.sb-dot.open {background: #d28e05;}
 .st-key-theme_sync_box {display: none;}
 
 /* ---------- cards and figures */
@@ -867,17 +835,9 @@ def page_orgs():
 
 
 # ================================================================== pages: manage
-def edit_notice():
-    if not secret("edit_password"):
-        st.caption("Anyone who can open this site can edit. To require a password, set `edit_password` (see README).")
-
-
 def page_add():
     st.title("Add a delivery")
     st.caption("Deliveries are added from the Excel entry sheet, one row per delivery.")
-    if not unlocked("edit_password", "Editing needs the edit password."):
-        return
-    edit_notice()
     st.markdown("1. Download the blank entry sheet and fill one row per delivery.  \n"
                 "2. Upload it here. It's checked first; nothing is written until you press **Import**.")
     if st.button("Prepare blank entry sheet"):
@@ -951,24 +911,21 @@ def page_export():
         st.download_button("Download ewaste_export.xlsx", st.session_state["export"], f"ewaste_export_{dt.date.today()}.xlsx")
     st.divider()
     st.markdown("**Database file** — a complete copy of `ewaste.db`.")
-    if unlocked("edit_password", "Downloading the whole database needs the edit password."):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "copy.db")
-            src, dst = sqlite3.connect(DB_URI, uri=True), sqlite3.connect(path)
-            with dst:
-                src.backup(dst)
-            src.close(); dst.close()
-            data = open(path, "rb").read()
-        st.download_button("Download ewaste.db", data, f"ewaste_{dt.date.today()}.db")
-        b = sorted(glob.glob(os.path.join(BACKUP_DIR, "ewaste_*.db")))
-        st.caption(f"Automatic backups: {len(b)} in `{BACKUP_DIR}`" + (f", latest {os.path.basename(b[-1])}" if b else ""))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "copy.db")
+        src, dst = sqlite3.connect(DB_URI, uri=True), sqlite3.connect(path)
+        with dst:
+            src.backup(dst)
+        src.close(); dst.close()
+        data = open(path, "rb").read()
+    st.download_button("Download ewaste.db", data, f"ewaste_{dt.date.today()}.db")
+    b = sorted(glob.glob(os.path.join(BACKUP_DIR, "ewaste_*.db")))
+    st.caption(f"Automatic backups: {len(b)} in `{BACKUP_DIR}`" + (f", latest {os.path.basename(b[-1])}" if b else ""))
 
 
 # ================================================================== app
 if not os.path.exists(DB):
     st.error(f"Database not found: {DB}"); st.stop()
-if not unlocked("view_password", "This site needs a password."):
-    st.stop()
 
 PAGES = {
     "View": [st.Page(page_overview, title="Overview", icon=":material/space_dashboard:", default=True),
@@ -1010,11 +967,8 @@ def sidebar():
             f'<div class="sb-row"><span class="sb-k">{k}</span><span class="sb-v">{v}<small>{u}</small></span></div>'
             for k, v, u in rows) + "</div>")
 
-    locked = bool(secret("edit_password"))
     updated = dt.datetime.fromtimestamp(os.path.getmtime(DB))
-    html_block(f'<div class="sb-foot"><div><span class="sb-dot {"ok" if locked else "open"}"></span>'
-               f'{"Editing needs a password" if locked else "Editing open to everyone"}</div>'
-               f'<div>Database <code>{html.escape(os.path.basename(DB))}</code> · updated '
+    html_block(f'<div class="sb-foot"><div>Database <code>{html.escape(os.path.basename(DB))}</code> · updated '
                f'{updated.day} {updated:%b %Y}, {updated:%H:%M}</div></div>')
 
 

@@ -1,0 +1,9 @@
+# Python caches
+__pycache__/
+*.pyc
+
+# Local Python environment
+.conda/
+
+# Created by the web app at run time
+ewaste_project/backups/
