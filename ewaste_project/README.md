@@ -14,7 +14,7 @@ The website and the command line read and write the online database on **Supabas
 | --- | --- |
 | `ewaste.db` | The original SQLite database: the offline copy and rollback (`USE_SQLITE=1`). |
 | `db.py` | Where the database is: builds the connection from `DATABASE_URL`, or uses `ewaste.db` with `USE_SQLITE=1`. |
-| `.env` / `.env.example` | Your Supabase connection string (`.env`, never committed) and a template for it. |
+| `.env` / `.env.example` | Your Supabase connection string (`.env`, never committed) and a template for it. `set_database_url.py` fills it in safely. |
 | `pg_schema.sql` | The Postgres tables, views, triggers and row level security. |
 | `migrate_sqlite_to_postgres.py`, `verify_migration.py` | Copy `ewaste.db` into Supabase, and check the copy matches. |
 | `app.py` | The website. |

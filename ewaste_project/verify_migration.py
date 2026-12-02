@@ -57,7 +57,7 @@ def main():
         if isinstance(v, (list, tuple)) and len(v) == 1:
             v = v[0]
         s = f"{v:,}" if isinstance(v, int) else str(v)
-        return s if len(s) <= 34 else s[:33] + "…"
+        return s if len(s) <= 34 else s[:31] + "..."
 
     cols = columns(sq)
 

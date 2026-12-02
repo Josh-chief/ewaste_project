@@ -912,7 +912,7 @@ def page_orgs():
     df = Q("""SELECT o.name AS organization, cat.name AS usual_category, t.first_fy, t.last_fy, t.years_active, t.devices_delivered
               FROM v_org_totals t JOIN organizations o ON o.name = t.organization
               LEFT JOIN org_categories cat ON cat.category_id = o.default_category_id
-              WHERE lower(o.name) LIKE :s ORDER BY t.devices_delivered DESC""", s=f"%{s.lower()}%")
+              WHERE lower(o.name) LIKE :s ORDER BY t.devices_delivered DESC, o.org_id""", s=f"%{s.lower()}%")
     piv = Q("SELECT organization, fiscal_year, SUM(quantity) q FROM v_deliveries GROUP BY 1, 2")
     piv = piv.pivot_table(index="organization", columns="fiscal_year", values="q", fill_value=0)
     piv.columns = ["FY" + c for c in piv.columns]
@@ -987,7 +987,7 @@ def page_checks():
                      hide_index=True, width="stretch", height=520)
     with t4:
         st.caption("Database totals compared with the printed Grand Summary, per fiscal year and organisation type.")
-        st.dataframe(Q("SELECT * FROM v_reconciliation"), hide_index=True, width="stretch", height=520)
+        st.dataframe(Q("SELECT * FROM v_reconciliation ORDER BY fiscal_year, category"), hide_index=True, width="stretch", height=520)
 
 
 def page_export():

@@ -40,17 +40,19 @@ All commands are for **PowerShell**, run from the `ewaste_project` folder.
    python -m pip install -r requirements.txt
    ```
 
-2. **Create `.env`.**
-   - Copy `.env.example` to `.env` in this folder.
-   - In Supabase, open your project, then **Connect → Session pooler**, and copy the connection string.
-   - Put it after `DATABASE_URL=`, with your database password in place of `[YOUR-PASSWORD]`.
-
-   `.env` is in `.gitignore`. Never commit it or paste it anywhere.
+2. **Create `.env` with the helper.** It writes `.env` and tests the connection. The password is never shown or printed.
+   - Copy your **database** password in Supabase. If you don't know it, go to **Project Settings → Database → Reset database password**, and wait about 2 minutes after a reset.
+   - Run:
 
    ```powershell
-   Copy-Item .env.example .env
-   notepad .env
+   python set_database_url.py dgaoomwqxyozgavwrlkv aws-0-eu-west-1.pooler.supabase.com
    ```
+
+   - Press **Enter** at the prompt to use the clipboard.
+   - It should end with **"Connected. Postgres …"**.
+   - The two arguments are this project's ref and its Session pooler host. For a different project, run `python set_database_url.py` with no arguments and paste the Session pooler URI from **Connect → Direct → Method: Session pooler**.
+
+   `.env` is in `.gitignore`. Never commit it or paste it anywhere.
 
 ## Running the migration and the check
 
@@ -118,4 +120,5 @@ The Session pooler allows a limited number of connections. The app keeps at most
 | `migrate_sqlite_to_postgres.py` | Copies `ewaste.db` into Supabase. Flags: `--dry-run`, `--replace` and `--batch N`. |
 | `verify_migration.py` | Compares the two databases. Flags: `--sample N` and `--seed N`. |
 | `.env.example` | Template for `.env`. |
+| `set_database_url.py` | Writes `DATABASE_URL` into `.env` (password hidden, URL-encoded) and tests the connection. |
 | `schema.sql` | The SQLite schema. It's still used to build the downloadable `ewaste.db` and the backups. |
