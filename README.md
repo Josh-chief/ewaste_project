@@ -364,7 +364,6 @@ Drawn from the database by [`make_readme_charts.py`](ewaste_project/make_readme_
 - [ ] Point the notebook at `db.py`, so it reads the live database instead of `ewaste.db`
 - [ ] Forecasting: replace the current-year projection with a model fitted on monthly history <!-- TODO: confirm scope and method -->
 - [ ] Sign-in for the website (it currently has no authentication)
-- [ ] <!-- TODO: add your own roadmap items -->
 
 ## Contributing
 
