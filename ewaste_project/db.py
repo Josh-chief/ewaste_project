@@ -60,15 +60,20 @@ def use_sqlite():
 
 def database_url():
     url = os.environ.get("DATABASE_URL", "").strip()
+    secrets_note = ""
     if not url:
         try:                                       # Streamlit Community Cloud: Settings -> Secrets
             import streamlit as st
             url = str(st.secrets.get("DATABASE_URL", "")).strip()
-        except Exception:
+            if not url:                            # say which keys were found (names only, never values)
+                keys = ", ".join(sorted(st.secrets.keys())) or "none"
+                secrets_note = f" (Streamlit secrets were read; keys found: {keys})"
+        except Exception as e:                     # e.g. the Secrets box isn't valid TOML
             url = ""
+            secrets_note = f" (Streamlit secrets could not be read: {type(e).__name__}: {e})"
     if not url:
         raise ConfigError("DATABASE_URL is not set. Put it in .env (see .env.example) or in Streamlit secrets, "
-                          "or set USE_SQLITE=1 to use the local ewaste.db.")
+                          "or set USE_SQLITE=1 to use the local ewaste.db." + secrets_note)
     if "YOUR_" in url or "[YOUR-PASSWORD]" in url:
         raise ConfigError("DATABASE_URL still has the placeholder from .env.example. Replace it with your Supabase "
                           "Session pooler connection string (Supabase -> Connect -> Session pooler), including your password.")
