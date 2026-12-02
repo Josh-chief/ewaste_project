@@ -1,0 +1,24 @@
+# Used by Streamlit Community Cloud, which runs the app from the repository root.
+# Keep in step with ewaste_project/.streamlit/config.toml (used when running locally).
+
+[server]
+port = 8501
+maxUploadSize = 20        # MB, for Excel entry sheets
+# Don't watch the source files for changes. Watching makes every new visitor's first page load scan
+# all ~1,200 loaded Python modules, which blocks the whole server for 2-3 seconds. The cost: after
+# editing app.py, restart the app to pick up the change.
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"   # hide the developer "Deploy" button and menu items from visitors
+
+# Brand green for selected tabs, toggles and buttons. Set per mode (not under [theme]) so the
+# app keeps following each viewer's light/dark setting.
+[theme.light]
+primaryColor = "#00896f"
+
+[theme.dark]
+primaryColor = "#00a888"
