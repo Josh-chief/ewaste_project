@@ -3,14 +3,14 @@ E-waste collections - web app (Streamlit).
 
     python -m streamlit run app.py
 
-Reads and writes ewaste.db through the same functions as ewaste.py, so the
+Reads and writes the database through the same functions as ewaste.py, so the
 validation, alias matching and audit trail are identical to the command line.
 
 The site is open: anyone who can reach it can view, import and download.
-The database path follows ewaste.py: ewaste.db next to this file, or $EWASTE_DB.
+The database is chosen by db.py: Supabase Postgres (DATABASE_URL in .env or Streamlit secrets),
+or the local ewaste.db when USE_SQLITE=1.
 """
-import argparse, contextlib, datetime as dt, glob, html, io, os, re, sqlite3, sys, tempfile
-from pathlib import Path
+import argparse, contextlib, datetime as dt, glob, html, io, os, re, sys, tempfile
 from types import SimpleNamespace
 
 import pandas as pd
@@ -20,9 +20,10 @@ import streamlit as st
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ewaste as ew  # noqa: E402  (the command-line tool in the same folder)
+import db  # noqa: E402  (where the database is: Supabase, or ewaste.db with USE_SQLITE=1)
+from sqlalchemy import text  # noqa: E402
 
-DB = ew.DEFAULT_DB
-BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DB)), "backups")
+BACKUP_DIR = os.path.join(db.HERE, "backups")
 KEEP_BACKUPS = 60
 
 st.set_page_config(page_title="E-waste collections · ICT Authority", page_icon="♻️", layout="wide")
@@ -48,21 +49,22 @@ MON = ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "Ma
 
 
 # ------------------------------------------------------------------ data access
-DB_URI = Path(os.path.abspath(DB)).as_uri() + "?mode=ro"
+@st.cache_data(show_spinner=False, ttl=30)
+def _version():
+    """Changes whenever the data does. Checked at most every 30 s, so other people's edits show up quickly."""
+    return db.data_version()
 
 
 @st.cache_data(show_spinner=False)
 def _query(sql, params, version):
-    con = sqlite3.connect(DB_URI, uri=True)
-    try:
-        return pd.read_sql_query(sql, con, params=params)
-    finally:
-        con.close()
+    with db.get_engine().connect() as con:
+        return db.plain_frame(pd.read_sql_query(text(sql), con, params=dict(params)))
 
 
-def Q(sql, *params):
-    """Read-only query, cached until the database file changes."""
-    return _query(sql, params, os.path.getmtime(DB))
+def Q(sql, **params):
+    """Read-only query with :named parameters, cached until the data changes.
+    Results look the same on both backends: dates as 'YYYY-MM-DD' text, flags as 0/1."""
+    return _query(sql, tuple(sorted(params.items())), _version())
 
 
 def names(sql):
@@ -74,26 +76,31 @@ def run_cli(fn, **kw):
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            fn(argparse.Namespace(db=DB, **kw))
+            fn(argparse.Namespace(db=None, **kw))          # None = the configured database (see db.py)
         return True, buf.getvalue().strip()
     except SystemExit as e:
         msg = e.code if isinstance(e.code, str) else ""
         return False, (buf.getvalue() + "\n" + msg).strip()
+    finally:
+        db.close_open()                                    # hand every connection back to the pool
 
 
 def backup(reason, force=False):
-    """Copy the database into backups/ - at most once an hour unless force (imports and deletes)."""
+    """Save a complete SQLite snapshot of the database into backups/ - at most once an hour unless
+    force (imports and deletes). With Supabase this is an export of the Postgres data."""
     os.makedirs(BACKUP_DIR, exist_ok=True)
     files = sorted(glob.glob(os.path.join(BACKUP_DIR, "ewaste_*.db")))
     if files and not force and dt.datetime.now().timestamp() - os.path.getmtime(files[-1]) < 3600:
         return
     path = os.path.join(BACKUP_DIR, f"ewaste_{dt.datetime.now():%Y%m%d_%H%M%S}_{reason}.db")
-    src, dst = sqlite3.connect(DB), sqlite3.connect(path)
-    with dst:
-        src.backup(dst)
-    src.close(); dst.close()
+    db.snapshot_sqlite(path)
     for old in sorted(glob.glob(os.path.join(BACKUP_DIR, "ewaste_*.db")))[:-KEEP_BACKUPS]:
         os.remove(old)
+
+
+@st.cache_data(show_spinner="Preparing the database file…")
+def _snapshot(version):
+    return db.snapshot_bytes()
 
 
 def write(fn, reason, force_backup=False, **kw):
@@ -399,16 +406,17 @@ def data_notes():
     for r in Q("SELECT fiscal_year, COUNT(*) n FROM v_deliveries WHERE delivery_date IS NULL GROUP BY 1").itertuples():
         notes.append(f"<b>FY{r.fiscal_year} has no delivery dates</b> ({r.n} deliveries), so it is left out of the "
                      "like-for-like, cumulative, monthly and seasonal views.")
-    mm = Q("""SELECT COUNT(*) n, IFNULL(SUM(ABS(diff)), 0) a FROM (
-                SELECT c.delivered_qty - SUM(ci.quantity) diff FROM collections c
-                JOIN collection_items ci USING(collection_id) GROUP BY c.collection_id HAVING diff != 0)""").iloc[0]
+    mm = Q("""SELECT COUNT(*) AS n, COALESCE(SUM(ABS(diff)), 0) AS a FROM (
+                SELECT c.delivered_qty - SUM(ci.quantity) AS diff FROM collections c
+                JOIN collection_items ci ON ci.collection_id = c.collection_id GROUP BY c.collection_id, c.delivered_qty
+                HAVING c.delivered_qty - SUM(ci.quantity) <> 0) x""").iloc[0]
     if mm.n:
         notes.append(f"<b>{int(mm.n)} collections</b> have device breakdowns that don't add up to their delivered totals "
                      f"({int(mm.a):,} items in all), so device-type figures differ slightly from totals.")
     rec = int(Q("SELECT COUNT(*) FROM v_reconciliation WHERE difference != 0").iloc[0, 0])
     if rec:
         notes.append(f"<b>{rec} year-and-type totals</b> differ from the printed Grand Summary.")
-    multi = int(Q("SELECT COUNT(*) FROM (SELECT organization FROM v_deliveries GROUP BY 1 HAVING COUNT(DISTINCT category) > 1)").iloc[0, 0])
+    multi = int(Q("SELECT COUNT(*) FROM (SELECT organization FROM v_deliveries GROUP BY organization HAVING COUNT(DISTINCT category) > 1) x").iloc[0, 0])
     if multi:
         notes.append(f"<b>{multi} organisations</b> are recorded under more than one organisation type, which shifts the type shares.")
     if not notes:
@@ -421,7 +429,12 @@ def data_notes():
 
 def org_flow(summ, last, row):
     """New, returning and lapsed organisations per fiscal year, plus who to follow up."""
-    og = Q("SELECT fiscal_year, organization, category, SUM(quantity) q, MAX(delivery_date) last FROM v_deliveries GROUP BY 1, 2")
+    # one row per year and organisation: devices, last delivery, and the type recorded on that last delivery
+    # (two deliveries on that same last day: the earlier-recorded one, as SQLite's MAX() picked before the migration)
+    raw = Q("SELECT fiscal_year, organization, category, quantity, delivery_date FROM v_deliveries ORDER BY delivery_id")
+    og = (raw.sort_values("delivery_date", ascending=False, na_position="last", kind="stable")
+             .groupby(["fiscal_year", "organization"], as_index=False, sort=True)
+             .agg(category=("category", "first"), q=("quantity", "sum"), last=("delivery_date", "max")))
     years = list(summ.fiscal_year)
     sets = {f: set(og[og.fiscal_year == f].organization) for f in years}
     rows, seen = [], set()
@@ -582,7 +595,7 @@ def page_overview():
         upto = "" if row.loc[latest, "is_complete"] else f" (to {day_mon(last)})"
         span = f"FY{first} to FY{latest}" if first != latest else f"FY{first}"
         # the delivered totals count a toner cartridge the same as a server; the itemised breakdowns can split them
-        it = Q("SELECT SUM(quantity) n, SUM(CASE WHEN is_consumable = 1 THEN quantity ELSE 0 END) c FROM v_items").iloc[0]
+        it = Q("SELECT SUM(quantity) n, SUM(CASE WHEN is_consumable = TRUE THEN quantity ELSE 0 END) c FROM v_items").iloc[0]
         split = ""
         if it.n and it.c:
             split = (f'<div class="ew-split"><b>About {int(it.n - it.c):,} core devices</b> and {int(it.c):,} consumables '
@@ -772,14 +785,14 @@ def page_charts():
         a, b = st.columns([2, 3])
         fy_sel = a.selectbox("Fiscal year", ["All years"] + list(summ.fiscal_year[::-1]), key="mix_fy")
         core = b.toggle("Exclude consumables (toner, batteries, cables, media)", value=True)
-        w, params = ["1=1"], []
+        w, params = ["1=1"], {}
         if fy_sel != "All years":
-            w.append("fiscal_year=?"); params.append(fy_sel)
+            w.append("fiscal_year = :fy"); params["fy"] = fy_sel
         if core:
-            w.append("is_consumable=0")
+            w.append("is_consumable = FALSE")
         by = b.radio("Show", ["Device group", "Device type (top 15)"], horizontal=True, label_visibility="collapsed")
         col = "device_group" if by == "Device group" else "device_type"
-        m = Q(f"SELECT {col} AS name, SUM(quantity) AS devices FROM v_items WHERE {' AND '.join(w)} GROUP BY {col} ORDER BY devices DESC LIMIT 15", *params)
+        m = Q(f"SELECT {col} AS name, SUM(quantity) AS devices FROM v_items WHERE {' AND '.join(w)} GROUP BY {col} ORDER BY devices DESC LIMIT 15", **params)
         m["share"] = 100 * m.devices / m.devices.sum() if len(m) else 0
         fig = px.bar(m[::-1], x="devices", y="name", orientation="h", text="devices", custom_data=["share"],
                      color_discrete_sequence=[SERIES[0]])
@@ -798,10 +811,15 @@ def page_charts():
     with c2, card("orgs"):
         html_block('<p class="ew-title">Top 15 organisations</p>')
         fy_o = st.selectbox("Fiscal year", ["All years"] + list(summ.fiscal_year[::-1]), key="org_fy")
-        w = "" if fy_o == "All years" else "WHERE fiscal_year = ?"
-        o = Q(f"""SELECT organization, category, SUM(quantity) AS devices, COUNT(*) AS deliveries,
-                         COUNT(DISTINCT fiscal_year) AS years FROM v_deliveries {w}
-                  GROUP BY organization ORDER BY devices DESC LIMIT 15""", *([] if not w else [fy_o]))
+        w, wp = ("", {}) if fy_o == "All years" else ("WHERE fiscal_year = :fy", {"fy": fy_o})
+        # an organisation recorded under two types is shown under the one with more devices
+        o = Q(f"""SELECT t.organization,
+                         (SELECT category FROM v_deliveries x WHERE x.organization = t.organization {w.replace('WHERE', 'AND')}
+                          GROUP BY category ORDER BY SUM(quantity) DESC, category LIMIT 1) AS category,
+                         t.devices, t.deliveries, t.years
+                  FROM (SELECT organization, SUM(quantity) AS devices, COUNT(*) AS deliveries,
+                               COUNT(DISTINCT fiscal_year) AS years FROM v_deliveries {w}
+                        GROUP BY organization) t ORDER BY t.devices DESC, t.organization LIMIT 15""", **wp)
         # long names would squeeze the bars on a phone; the full name stays in the tooltip and table
         o["label"] = [n if len(n) <= 26 else n[:24].rstrip() + "…" for n in o.organization]
         o.loc[o.label.duplicated(keep=False), "label"] = o.organization
@@ -818,7 +836,7 @@ def page_charts():
         fig.update_layout(margin_r=48)      # the longest bar's value label fits on a phone
         st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         if len(o):
-            st.caption(f"These 15 gave {100 * o.devices.sum() / int(Q(f'SELECT SUM(quantity) FROM v_deliveries {w}', *([] if not w else [fy_o])).iloc[0, 0]):.0f}% "
+            st.caption(f"These 15 gave {100 * o.devices.sum() / int(Q(f'SELECT SUM(quantity) FROM v_deliveries {w}', **wp).iloc[0, 0]):.0f}% "
                        f"of devices{'' if not w else ' in FY' + fy_o}. Hover a bar for deliveries and years active.")
         with st.expander("Show table"):
             st.dataframe(o.drop(columns="label"), hide_index=True, width="stretch")
@@ -827,7 +845,7 @@ def page_charts():
 def show_collection(cid):
     c = Q("""SELECT c.collection_id, fy.label fy, o.name org, cat.name category, c.site, c.delivered_qty, c.notes, c.source_ref
              FROM collections c JOIN fiscal_years fy USING(fy_id) JOIN organizations o USING(org_id)
-             JOIN org_categories cat ON cat.category_id = c.category_id WHERE collection_id = ?""", int(cid))
+             JOIN org_categories cat ON cat.category_id = c.category_id WHERE c.collection_id = :cid""", cid=int(cid))
     if c.empty:
         st.warning(f"No collection {cid}."); return
     c = c.iloc[0]
@@ -836,11 +854,11 @@ def show_collection(cid):
                 (f"  \nNote: {c.notes}" if c.notes else ""))
     a, b = st.columns(2)
     a.markdown("Deliveries")
-    a.dataframe(Q("SELECT delivery_id, delivery_date, date_as_recorded, quantity, date_note FROM deliveries WHERE collection_id=? ORDER BY delivery_date", int(cid)),
+    a.dataframe(Q("SELECT delivery_id, delivery_date, date_as_recorded, quantity, date_note FROM deliveries WHERE collection_id = :cid ORDER BY delivery_date", cid=int(cid)),
                 hide_index=True, width="stretch")
     items = Q("""SELECT t.name AS device_type, g.name AS device_group, ci.quantity FROM collection_items ci
                  JOIN device_types t USING(device_type_id) JOIN device_groups g ON g.group_id = t.group_id
-                 WHERE collection_id = ? ORDER BY ci.quantity DESC""", int(cid))
+                 WHERE ci.collection_id = :cid ORDER BY ci.quantity DESC""", cid=int(cid))
     b.markdown("Device breakdown")
     b.dataframe(items, hide_index=True, width="stretch")
     if len(items):
@@ -858,17 +876,17 @@ def page_deliveries():
     cat = f[1].multiselect("Organisation type", cats)
     org = f[2].text_input("Organisation or site contains")
     dates = f[3].date_input("Delivery date between", value=(), format="YYYY-MM-DD")
-    w, p = ["1=1"], []
+    w, p = ["1=1"], {}
     if fy:
-        w.append(f"fiscal_year IN ({','.join('?' * len(fy))})"); p += fy
+        w.append(f"fiscal_year IN ({', '.join(f':fy{i}' for i in range(len(fy)))})"); p.update({f"fy{i}": v for i, v in enumerate(fy)})
     if cat:
-        w.append(f"category IN ({','.join('?' * len(cat))})"); p += cat
+        w.append(f"category IN ({', '.join(f':cat{i}' for i in range(len(cat)))})"); p.update({f"cat{i}": v for i, v in enumerate(cat)})
     if org:
-        w.append("(organization LIKE ? OR IFNULL(site,'') LIKE ?)"); p += [f"%{org}%"] * 2
+        w.append("(lower(organization) LIKE :org OR lower(COALESCE(site, '')) LIKE :org)"); p["org"] = f"%{org.lower()}%"
     if len(dates) == 2:
-        w.append("delivery_date BETWEEN ? AND ?"); p += [dates[0].isoformat(), dates[1].isoformat()]
+        w.append("delivery_date BETWEEN :d0 AND :d1"); p.update(d0=dates[0], d1=dates[1])
     df = Q(f"""SELECT delivery_id, collection_id, fiscal_year, delivery_date, category, organization, site, quantity, date_as_recorded, date_note
-               FROM v_deliveries WHERE {' AND '.join(w)} ORDER BY COALESCE(delivery_date,'0') DESC, delivery_id DESC""", *p)
+               FROM v_deliveries WHERE {' AND '.join(w)} ORDER BY delivery_date IS NULL, delivery_date DESC, delivery_id DESC""", **p)
     st.caption(f"{len(df):,} deliveries · {int(df.quantity.sum()):,} devices")
     for c in ["delivery_date", "site", "date_as_recorded", "date_note"]:
         df[c] = df[c].fillna("")
@@ -894,7 +912,7 @@ def page_orgs():
     df = Q("""SELECT o.name AS organization, cat.name AS usual_category, t.first_fy, t.last_fy, t.years_active, t.devices_delivered
               FROM v_org_totals t JOIN organizations o ON o.name = t.organization
               LEFT JOIN org_categories cat ON cat.category_id = o.default_category_id
-              WHERE o.name LIKE ? ORDER BY t.devices_delivered DESC""", f"%{s}%")
+              WHERE lower(o.name) LIKE :s ORDER BY t.devices_delivered DESC""", s=f"%{s.lower()}%")
     piv = Q("SELECT organization, fiscal_year, SUM(quantity) q FROM v_deliveries GROUP BY 1, 2")
     piv = piv.pivot_table(index="organization", columns="fiscal_year", values="q", fill_value=0)
     piv.columns = ["FY" + c for c in piv.columns]
@@ -986,22 +1004,22 @@ def page_export():
     if "export" in st.session_state:
         st.download_button("Download ewaste_export.xlsx", st.session_state["export"], f"ewaste_export_{dt.date.today()}.xlsx")
     st.divider()
-    st.markdown("**Database file** — a complete copy of `ewaste.db`.")
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "copy.db")
-        src, dst = sqlite3.connect(DB_URI, uri=True), sqlite3.connect(path)
-        with dst:
-            src.backup(dst)
-        src.close(); dst.close()
-        data = open(path, "rb").read()
-    st.download_button("Download ewaste.db", data, f"ewaste_{dt.date.today()}.db")
+    st.markdown("**Database file** — a complete copy of the data as a SQLite file (`ewaste.db`), "
+                "made fresh from the live database. Open it with DB Browser for SQLite, Python or Power BI.")
+    st.download_button("Download ewaste.db", _snapshot(_version()), f"ewaste_{dt.date.today()}.db")
     b = sorted(glob.glob(os.path.join(BACKUP_DIR, "ewaste_*.db")))
     st.caption(f"Automatic backups: {len(b)} in `{BACKUP_DIR}`" + (f", latest {os.path.basename(b[-1])}" if b else ""))
+    st.caption(f"Data source: {db.describe()}")
 
 
 # ================================================================== app
-if not os.path.exists(DB):
-    st.error(f"Database not found: {DB}"); st.stop()
+try:
+    _version()                    # also proves the database can be reached
+except Exception as e:            # missing DATABASE_URL, wrong password, network down ...
+    msg = str(e) if isinstance(e, db.ConfigError) else f"{type(e).__name__}: {getattr(e, 'orig', None) or 'see the terminal for details'}"
+    st.error(f"Can't reach the database. {msg}")
+    st.caption("Check DATABASE_URL in .env (or the app's Secrets), or set USE_SQLITE=1 to use the local ewaste.db.")
+    st.stop()
 
 PAGES = {
     "View": [st.Page(page_overview, title="Overview", icon=":material/space_dashboard:", default=True),
@@ -1044,9 +1062,13 @@ def sidebar():
             f'<div class="sb-row"><span class="sb-k">{k}</span><span class="sb-v">{v}<small>{u}</small></span></div>'
             for k, v, u in rows) + "</div>")
 
-    updated = dt.datetime.fromtimestamp(os.path.getmtime(DB))
-    html_block(f'<div class="sb-foot"><div>Database <code>{html.escape(os.path.basename(DB))}</code> · updated '
-               f'{updated.day} {updated:%b %Y}, {updated:%H:%M}</div></div>')
+    if db.is_postgres(db.get_engine()):
+        name, last_change = "Supabase", Q("SELECT MAX(changed_at) FROM audit_log").iloc[0, 0]
+        updated = pd.Timestamp(last_change) if last_change else None
+    else:
+        name, updated = "ewaste.db", dt.datetime.fromtimestamp(os.path.getmtime(db.SQLITE_PATH))
+    html_block(f'<div class="sb-foot"><div>Database <code>{html.escape(name)}</code>'
+               + (f' · updated {updated.day} {updated:%b %Y}, {updated:%H:%M}' if updated is not None else '') + '</div></div>')
 
 
 THEME_SCRIPT = """<script>

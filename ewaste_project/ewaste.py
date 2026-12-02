@@ -1,44 +1,42 @@
 #!/usr/bin/env python3
 """
-ewaste.py - retrieve, update and export the e-waste collection database (SQLite, standard library only;
-Excel import/export additionally needs `openpyxl`).
+ewaste.py - retrieve, update and export the e-waste collection database.
+The database is Supabase Postgres (DATABASE_URL in .env), or the local ewaste.db with USE_SQLITE=1 or --db FILE
+(see db.py). Excel import/export additionally needs `openpyxl`.
 
-  python3 ewaste.py summary                       # devices collected per fiscal year
-  python3 ewaste.py summary --by category
-  python3 ewaste.py deliveries --fy 2025-26 --org kengen
-  python3 ewaste.py devices --fy 2025-26 --no-consumables
-  python3 ewaste.py show 120                      # one collection with its deliveries + device breakdown
-  python3 ewaste.py add --date 2026-11-25 --org "ICT Authority" --qty 80 --item CPU=30 --item Monitors=30 --item UPS=20
-  python3 ewaste.py update-delivery 280 --qty 85
-  python3 ewaste.py template                      # blank Excel entry sheet; fill it, then:
-  python3 ewaste.py import-xlsx new_deliveries.xlsx            # dry run
-  python3 ewaste.py import-xlsx new_deliveries.xlsx --commit   # apply
-  python3 ewaste.py query "SELECT * FROM v_fy_summary"
-  python3 ewaste.py check ; python3 ewaste.py quality
-  python3 ewaste.py export-xlsx ewaste_export.xlsx
-
-The database path defaults to ewaste.db next to this script (override with --db or $EWASTE_DB).
+  python ewaste.py summary                       # devices collected per fiscal year
+  python ewaste.py summary --by category
+  python ewaste.py deliveries --fy 2025-26 --org kengen
+  python ewaste.py devices --fy 2025-26 --no-consumables
+  python ewaste.py show 120                      # one collection with its deliveries + device breakdown
+  python ewaste.py add --date 2026-11-25 --org "ICT Authority" --qty 80 --item CPU=30 --item Monitors=30 --item UPS=20
+  python ewaste.py update-delivery 280 --qty 85
+  python ewaste.py template                      # blank Excel entry sheet; fill it, then:
+  python ewaste.py import-xlsx new_deliveries.xlsx            # dry run
+  python ewaste.py import-xlsx new_deliveries.xlsx --commit   # apply
+  python ewaste.py query "SELECT * FROM v_fy_summary"
+  python ewaste.py check ; python ewaste.py quality
+  python ewaste.py export-xlsx ewaste_export.xlsx
 """
-import argparse, csv, datetime as dt, difflib, os, re, sqlite3, sys
+import argparse, csv, datetime as dt, difflib, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_DB = os.environ.get('EWASTE_DB') or os.path.join(HERE, 'ewaste.db')
+sys.path.insert(0, HERE)
+import db  # noqa: E402  (database location and connections)
+
+DEFAULT_DB = db.SQLITE_PATH       # the local SQLite file (used with USE_SQLITE=1 or --db)
 
 
 def akey(s):
     return re.sub(r'\s+', ' ', str(s).lower()).strip()
 
 
-def connect(path, readonly=False):
-    if not os.path.exists(path):
-        sys.exit(f'Database not found: {path}')
-    if readonly:
-        con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
-    else:
-        con = sqlite3.connect(path)
-    con.execute('PRAGMA foreign_keys = ON')
-    con.row_factory = sqlite3.Row
-    return con
+def connect(path=None, readonly=False):
+    """path = a SQLite file (--db); None = the configured database (Supabase, or ewaste.db with USE_SQLITE=1)."""
+    try:
+        return db.connect(path, readonly)
+    except db.ConfigError as e:
+        sys.exit(str(e))
 
 
 # ------------------------------------------------------------------ printing
@@ -80,15 +78,15 @@ def parse_date(s):
 
 def resolve_org(con, name, create_category=None):
     k = akey(name)
-    r = con.execute('SELECT org_id, site FROM organization_aliases WHERE alias=?', (k,)).fetchone()
+    r = con.execute('SELECT org_id, site FROM organization_aliases WHERE alias=:k', {'k': k}).fetchone()
     if r: return r['org_id'], r['site'], False
-    r = con.execute('SELECT org_id FROM organizations WHERE lower(name)=?', (k,)).fetchone()
+    r = con.execute('SELECT org_id FROM organizations WHERE lower(name)=:k', {'k': k}).fetchone()
     if r: return r['org_id'], None, False
     if create_category:
         cid = resolve_category(con, create_category)
-        cur = con.execute('INSERT INTO organizations(name, default_category_id) VALUES (?,?)', (name.strip(), cid))
-        con.execute('INSERT OR IGNORE INTO organization_aliases VALUES (?,?,NULL)', (k, cur.lastrowid))
-        return cur.lastrowid, None, True
+        oid = con.execute('INSERT INTO organizations(name, default_category_id) VALUES (:n, :c) RETURNING org_id', {'n': name.strip(), 'c': cid}).fetchone()[0]
+        con.execute('INSERT INTO organization_aliases(alias, org_id, site) VALUES (:k, :o, NULL) ON CONFLICT (alias) DO NOTHING', {'k': k, 'o': oid})
+        return oid, None, True
     names = [r['name'] for r in con.execute('SELECT name FROM organizations')]
     close = difflib.get_close_matches(name, names, n=5, cutoff=0.5)
     sys.exit(f"Organization '{name}' not found." + (f" Did you mean: {'; '.join(close)}?" if close else '') +
@@ -96,7 +94,7 @@ def resolve_org(con, name, create_category=None):
 
 
 def resolve_category(con, name):
-    r = con.execute('SELECT category_id FROM org_categories WHERE lower(name)=?', (akey(name),)).fetchone()
+    r = con.execute('SELECT category_id FROM org_categories WHERE lower(name)=:k', {'k': akey(name)}).fetchone()
     if r: return r['category_id']
     names = [r['name'] for r in con.execute('SELECT name FROM org_categories ORDER BY sort_order')]
     sys.exit(f"Unknown category '{name}'. Choose one of: {', '.join(names)}")
@@ -104,9 +102,9 @@ def resolve_category(con, name):
 
 def resolve_device(con, name):
     k = akey(name)
-    r = con.execute('SELECT device_type_id FROM device_aliases WHERE alias=?', (k,)).fetchone()
+    r = con.execute('SELECT device_type_id FROM device_aliases WHERE alias=:k', {'k': k}).fetchone()
     if r: return r['device_type_id']
-    r = con.execute('SELECT device_type_id FROM device_types WHERE lower(name)=?', (k,)).fetchone()
+    r = con.execute('SELECT device_type_id FROM device_types WHERE lower(name)=:k', {'k': k}).fetchone()
     if r: return r['device_type_id']
     names = [r['name'] for r in con.execute('SELECT name FROM device_types')]
     close = difflib.get_close_matches(name, names, n=5, cutoff=0.4)
@@ -115,13 +113,13 @@ def resolve_device(con, name):
 
 
 def get_fy(con, label):
-    r = con.execute('SELECT fy_id FROM fiscal_years WHERE label=?', (label,)).fetchone()
+    r = con.execute('SELECT fy_id FROM fiscal_years WHERE label=:l', {'l': label}).fetchone()
     if r: return r['fy_id']
     y = int(label[:4])
-    cur = con.execute('INSERT INTO fiscal_years(label,start_date,end_date,is_complete,notes) VALUES (?,?,?,0,?)',
-                      (label, f'{y}-07-01', f'{y + 1}-06-30', 'added automatically'))
+    fid = con.execute('INSERT INTO fiscal_years(label,start_date,end_date,is_complete,notes) VALUES (:l,:s,:e,FALSE,:n) RETURNING fy_id',
+                      {'l': label, 's': dt.date(y, 7, 1), 'e': dt.date(y + 1, 6, 30), 'n': 'added automatically'}).fetchone()[0]
     print(f'  (created fiscal year {label})')
-    return cur.lastrowid
+    return fid
 
 
 def parse_items(con, items):
@@ -139,12 +137,13 @@ def parse_items(con, items):
 # ------------------------------------------------------------------ core writes
 def new_collection(con, fy_label, org_id, cat_id, site, date_iso, qty, items, date_raw=None, note=None, source='ewaste.py'):
     fy_id = get_fy(con, fy_label)
-    cur = con.execute('INSERT INTO collections(fy_id,org_id,category_id,site,notes,source_ref) VALUES (?,?,?,?,?,?)', (fy_id, org_id, cat_id, site, note, source))
-    cid = cur.lastrowid
-    cur = con.execute('INSERT INTO deliveries(collection_id,delivery_date,date_as_recorded,quantity,source_ref) VALUES (?,?,?,?,?)', (cid, date_iso, date_raw or date_iso, qty, source))
+    cid = con.execute('INSERT INTO collections(fy_id,org_id,category_id,site,notes,source_ref) VALUES (:f,:o,:c,:s,:n,:r) RETURNING collection_id',
+                      {'f': fy_id, 'o': org_id, 'c': cat_id, 's': site, 'n': note, 'r': source}).fetchone()[0]
+    did_ = con.execute('INSERT INTO deliveries(collection_id,delivery_date,date_as_recorded,quantity,source_ref) VALUES (:c,:d,:raw,:q,:r) RETURNING delivery_id',
+                       {'c': cid, 'd': dt.date.fromisoformat(date_iso), 'raw': date_raw or date_iso, 'q': qty, 'r': source}).fetchone()[0]
     for did, q in items.items():
-        if q: con.execute('INSERT INTO collection_items(collection_id,device_type_id,quantity) VALUES (?,?,?)', (cid, did, q))
-    return cid, cur.lastrowid
+        if q: con.execute('INSERT INTO collection_items(collection_id,device_type_id,quantity) VALUES (:c,:t,:q)', {'c': cid, 't': did, 'q': q})
+    return cid, did_
 
 
 # ------------------------------------------------------------------ commands
@@ -155,44 +154,50 @@ def cmd_summary(a):
     elif a.by == 'month':
         rows = con.execute('SELECT * FROM v_monthly ORDER BY month').fetchall()
     else:
-        rows = con.execute('SELECT fiscal_year, devices_delivered, organizations, deliveries, CASE WHEN is_complete THEN \'complete\' ELSE \'in progress\' END AS status FROM v_fy_summary ORDER BY fiscal_year').fetchall()
+        rows = con.execute("SELECT fiscal_year, devices_delivered, organizations, deliveries, CASE WHEN is_complete THEN 'complete' ELSE 'in progress' END AS status FROM v_fy_summary ORDER BY fiscal_year").fetchall()
         show_rows(rows, a.csv); tot = sum(r['devices_delivered'] for r in rows)
         if not a.csv: print(f'\nTotal devices delivered: {tot:,}')
         return
     show_rows(rows, a.csv, a.limit)
 
 
+def like(text):
+    """Case-insensitive 'contains' pattern (SQLite's LIKE ignores case, Postgres' doesn't, so both sides are lowered)."""
+    return f'%{text.lower()}%'
+
+
 def cmd_deliveries(a):
     con = connect(a.db, True)
-    w, p = ['1=1'], []
-    if a.fy: w.append('fiscal_year=?'); p.append(a.fy)
-    if a.org: w.append('(organization LIKE ? OR IFNULL(site,\'\') LIKE ?)'); p += [f'%{a.org}%'] * 2
-    if a.category: w.append('category LIKE ?'); p.append(f'%{a.category}%')
-    if a.since: w.append('delivery_date >= ?'); p.append(parse_date(a.since))
-    if a.until: w.append('delivery_date <= ?'); p.append(parse_date(a.until))
-    rows = con.execute(f"SELECT delivery_id, collection_id, fiscal_year, delivery_date, category, organization, site, quantity FROM v_deliveries WHERE {' AND '.join(w)} ORDER BY COALESCE(delivery_date,'0'), delivery_id", p).fetchall()
+    w, p = ['1=1'], {}
+    if a.fy: w.append('fiscal_year = :fy'); p['fy'] = a.fy
+    if a.org: w.append("(lower(organization) LIKE :org OR lower(COALESCE(site,'')) LIKE :org)"); p['org'] = like(a.org)
+    if a.category: w.append('lower(category) LIKE :cat'); p['cat'] = like(a.category)
+    if a.since: w.append('delivery_date >= :since'); p['since'] = dt.date.fromisoformat(parse_date(a.since))
+    if a.until: w.append('delivery_date <= :until'); p['until'] = dt.date.fromisoformat(parse_date(a.until))
+    rows = con.execute(f"SELECT delivery_id, collection_id, fiscal_year, delivery_date, category, organization, site, quantity FROM v_deliveries WHERE {' AND '.join(w)} "
+                       "ORDER BY delivery_date IS NOT NULL, delivery_date, delivery_id", p).fetchall()
     show_rows(rows, a.csv, a.limit)
     if not a.csv and rows: print(f'\n{len(rows)} deliveries, {sum(r["quantity"] for r in rows):,} devices')
 
 
 def cmd_orgs(a):
     con = connect(a.db, True)
-    like = f'%{a.search}%' if a.search else '%'
-    rows = con.execute('SELECT * FROM v_org_totals WHERE organization LIKE ? ORDER BY devices_delivered DESC', (like,)).fetchall()
+    rows = con.execute('SELECT * FROM v_org_totals WHERE lower(organization) LIKE :s ORDER BY devices_delivered DESC', {'s': like(a.search or '')}).fetchall()
     show_rows(rows, a.csv, a.limit)
 
 
 def cmd_devices(a):
     con = connect(a.db, True)
-    w, p = ['1=1'], []
-    if a.fy: w.append('fiscal_year=?'); p.append(a.fy)
-    if a.group: w.append('device_group LIKE ?'); p.append(f'%{a.group}%')
-    if a.no_consumables: w.append('is_consumable=0')
+    w, p = ['1=1'], {}
+    if a.fy: w.append('fiscal_year = :fy'); p['fy'] = a.fy
+    if a.group: w.append('lower(device_group) LIKE :g'); p['g'] = like(a.group)
+    if a.no_consumables: w.append('is_consumable = FALSE')
     col = 'device_group, device_type' if a.by == 'type' else 'device_group'
     if a.pivot:
-        rows = con.execute(f"SELECT device_type, device_group, SUM(CASE WHEN fiscal_year='2022-23' THEN quantity END) AS 'FY22-23', SUM(CASE WHEN fiscal_year='2023-24' THEN quantity END) AS 'FY23-24', "
-                           f"SUM(CASE WHEN fiscal_year='2024-25' THEN quantity END) AS 'FY24-25', SUM(CASE WHEN fiscal_year='2025-26' THEN quantity END) AS 'FY25-26', "
-                           f"SUM(CASE WHEN fiscal_year='2026-27' THEN quantity END) AS 'FY26-27', SUM(quantity) AS total FROM v_items WHERE {' AND '.join(w)} GROUP BY device_type ORDER BY total DESC", p).fetchall()
+        fys = [r[0] for r in con.execute('SELECT label FROM fiscal_years ORDER BY label') if re.fullmatch(r'\d{4}-\d{2}', r[0])]
+        piv = ', '.join(f"SUM(CASE WHEN fiscal_year = '{f}' THEN quantity END) AS \"FY{f[2:]}\"" for f in fys)
+        rows = con.execute(f"SELECT device_type, device_group, {piv}, SUM(quantity) AS total FROM v_items WHERE {' AND '.join(w)} "
+                           "GROUP BY device_type, device_group ORDER BY total DESC", p).fetchall()
     else:
         rows = con.execute(f"SELECT {col}, SUM(quantity) AS quantity FROM v_items WHERE {' AND '.join(w)} GROUP BY {col} ORDER BY quantity DESC", p).fetchall()
     show_rows(rows, a.csv, a.limit)
@@ -200,34 +205,42 @@ def cmd_devices(a):
 
 def cmd_show(a):
     con = connect(a.db, True)
-    c = con.execute("""SELECT c.*, fy.label fy, o.name org, cat.name cat FROM collections c JOIN fiscal_years fy USING(fy_id) JOIN organizations o USING(org_id)
-                       JOIN org_categories cat ON cat.category_id=c.category_id WHERE collection_id=?""", (a.collection_id,)).fetchone()
+    c = con.execute("""SELECT c.*, fy.label AS fy, o.name AS org, cat.name AS cat FROM collections c JOIN fiscal_years fy ON fy.fy_id = c.fy_id
+                       JOIN organizations o ON o.org_id = c.org_id JOIN org_categories cat ON cat.category_id = c.category_id
+                       WHERE c.collection_id = :id""", {'id': a.collection_id}).fetchone()
     if not c: sys.exit('No such collection')
     print(f"Collection {c['collection_id']}  FY{c['fy']}  {c['cat']}\n  {c['org']}" + (f"  [{c['site']}]" if c['site'] else '') +
           f"\n  delivered {c['delivered_qty']:,}   source: {c['source_ref']}" + (f"\n  note: {c['notes']}" if c['notes'] else ''))
-    print('\nDeliveries'); show_rows(con.execute('SELECT delivery_id, delivery_date, date_as_recorded, quantity, date_note FROM deliveries WHERE collection_id=? ORDER BY delivery_date', (a.collection_id,)).fetchall())
-    items = con.execute('SELECT t.name device_type, g.name "group", ci.quantity, ci.source_labels FROM collection_items ci JOIN device_types t USING(device_type_id) JOIN device_groups g ON g.group_id=t.group_id WHERE collection_id=? ORDER BY quantity DESC', (a.collection_id,)).fetchall()
+    print('\nDeliveries'); show_rows(con.execute('SELECT delivery_id, delivery_date, date_as_recorded, quantity, date_note FROM deliveries WHERE collection_id = :id ORDER BY delivery_date', {'id': a.collection_id}).fetchall())
+    items = con.execute('SELECT t.name AS device_type, g.name AS "group", ci.quantity, ci.source_labels FROM collection_items ci JOIN device_types t ON t.device_type_id = ci.device_type_id '
+                        'JOIN device_groups g ON g.group_id = t.group_id WHERE ci.collection_id = :id ORDER BY ci.quantity DESC', {'id': a.collection_id}).fetchall()
     print('\nDevice breakdown'); show_rows(items)
     if items:
         s = sum(r['quantity'] for r in items)
         print(f"\nitemised {s:,} vs delivered {c['delivered_qty']:,}" + ('' if s == c['delivered_qty'] else f"  (difference {s - c['delivered_qty']:+,})"))
 
 
+def usual_category(con, org_id):
+    return con.execute('SELECT c.name FROM organizations o JOIN org_categories c ON c.category_id = o.default_category_id WHERE o.org_id = :o', {'o': org_id}).fetchone()[0]
+
+
 def cmd_add(a):
     con = connect(a.db)
     date_iso = parse_date(a.date)
     org_id, alias_site, created = resolve_org(con, a.org, a.category if a.new_org else None)
-    cat = a.category or con.execute('SELECT c.name FROM organizations o JOIN org_categories c ON c.category_id=o.default_category_id WHERE org_id=?', (org_id,)).fetchone()[0]
+    cat = a.category or usual_category(con, org_id)
     cat_id = resolve_category(con, cat)
     site = a.site or alias_site
     items = parse_items(con, a.item)
     if a.collection:
-        r = con.execute('SELECT collection_id FROM collections WHERE collection_id=?', (a.collection,)).fetchone()
+        r = con.execute('SELECT collection_id FROM collections WHERE collection_id = :c', {'c': a.collection}).fetchone()
         if not r: sys.exit('No such collection')
-        cur = con.execute('INSERT INTO deliveries(collection_id,delivery_date,date_as_recorded,quantity,source_ref) VALUES (?,?,?,?,?)', (a.collection, date_iso, a.date, a.qty, 'ewaste.py'))
-        cid, did = a.collection, cur.lastrowid
+        did = con.execute('INSERT INTO deliveries(collection_id,delivery_date,date_as_recorded,quantity,source_ref) VALUES (:c,:d,:raw,:q,:r) RETURNING delivery_id',
+                          {'c': a.collection, 'd': dt.date.fromisoformat(date_iso), 'raw': a.date, 'q': a.qty, 'r': 'ewaste.py'}).fetchone()[0]
+        cid = a.collection
         for t, q in items.items():
-            con.execute('INSERT INTO collection_items VALUES (?,?,?,NULL) ON CONFLICT(collection_id,device_type_id) DO UPDATE SET quantity = quantity + excluded.quantity', (cid, t, q))
+            con.execute('INSERT INTO collection_items(collection_id,device_type_id,quantity) VALUES (:c,:t,:q) '
+                        'ON CONFLICT (collection_id, device_type_id) DO UPDATE SET quantity = collection_items.quantity + excluded.quantity', {'c': cid, 't': t, 'q': q})
     else:
         cid, did = new_collection(con, fy_of(date_iso), org_id, cat_id, site, date_iso, a.qty, items, a.date, a.note)
     if items and sum(items.values()) != a.qty:
@@ -238,85 +251,94 @@ def cmd_add(a):
 
 def cmd_update_delivery(a):
     con = connect(a.db)
-    r = con.execute('SELECT * FROM deliveries WHERE delivery_id=?', (a.delivery_id,)).fetchone()
+    r = con.execute('SELECT * FROM deliveries WHERE delivery_id = :id', {'id': a.delivery_id}).fetchone()
     if not r: sys.exit('No such delivery')
-    sets, p = [], []
-    if a.qty is not None: sets.append('quantity=?'); p.append(a.qty)
-    if a.date: d = parse_date(a.date); sets += ['delivery_date=?', 'date_as_recorded=?']; p += [d, a.date]
-    if a.note is not None: sets.append('date_note=?'); p.append(a.note)
+    sets, p = [], {'id': a.delivery_id}
+    if a.qty is not None: sets.append('quantity = :q'); p['q'] = a.qty
+    if a.date: sets += ['delivery_date = :d', 'date_as_recorded = :raw']; p.update(d=dt.date.fromisoformat(parse_date(a.date)), raw=a.date)
+    if a.note is not None: sets.append('date_note = :note'); p['note'] = a.note
     if not sets: sys.exit('Nothing to update (use --qty, --date or --note)')
-    con.execute(f"UPDATE deliveries SET {', '.join(sets)} WHERE delivery_id=?", p + [a.delivery_id]); con.commit()
+    con.execute(f"UPDATE deliveries SET {', '.join(sets)} WHERE delivery_id = :id", p); con.commit()
     print(f'Updated delivery {a.delivery_id}.')
 
 
 def cmd_update_collection(a):
     con = connect(a.db)
-    r = con.execute('SELECT * FROM collections WHERE collection_id=?', (a.collection_id,)).fetchone()
+    r = con.execute('SELECT * FROM collections WHERE collection_id = :id', {'id': a.collection_id}).fetchone()
     if not r: sys.exit('No such collection')
-    sets, p = [], []
-    if a.org: oid, _, _ = resolve_org(con, a.org); sets.append('org_id=?'); p.append(oid)
-    if a.category: sets.append('category_id=?'); p.append(resolve_category(con, a.category))
-    if a.site is not None: sets.append('site=?'); p.append(a.site or None)
-    if a.note is not None: sets.append('notes=?'); p.append(a.note)
+    sets, p = [], {'id': a.collection_id}
+    if a.org: oid, _, _ = resolve_org(con, a.org); sets.append('org_id = :o'); p['o'] = oid
+    if a.category: sets.append('category_id = :c'); p['c'] = resolve_category(con, a.category)
+    if a.site is not None: sets.append('site = :s'); p['s'] = a.site or None
+    if a.note is not None: sets.append('notes = :n'); p['n'] = a.note
     if not sets: sys.exit('Nothing to update (use --org, --category, --site or --note)')
-    con.execute(f"UPDATE collections SET {', '.join(sets)} WHERE collection_id=?", p + [a.collection_id]); con.commit()
+    con.execute(f"UPDATE collections SET {', '.join(sets)} WHERE collection_id = :id", p); con.commit()
     print(f'Updated collection {a.collection_id}.')
 
 
 def cmd_set_item(a):
     con = connect(a.db)
-    if not con.execute('SELECT 1 FROM collections WHERE collection_id=?', (a.collection_id,)).fetchone(): sys.exit('No such collection')
+    if not con.execute('SELECT 1 FROM collections WHERE collection_id = :id', {'id': a.collection_id}).fetchone(): sys.exit('No such collection')
     for t, q in parse_items(con, a.item).items():
-        if q == 0: con.execute('DELETE FROM collection_items WHERE collection_id=? AND device_type_id=?', (a.collection_id, t))
-        else: con.execute('INSERT INTO collection_items VALUES (?,?,?,NULL) ON CONFLICT(collection_id,device_type_id) DO UPDATE SET quantity=excluded.quantity', (a.collection_id, t, q))
+        if q == 0: con.execute('DELETE FROM collection_items WHERE collection_id = :c AND device_type_id = :t', {'c': a.collection_id, 't': t})
+        else: con.execute('INSERT INTO collection_items(collection_id,device_type_id,quantity) VALUES (:c,:t,:q) '
+                          'ON CONFLICT (collection_id, device_type_id) DO UPDATE SET quantity = excluded.quantity', {'c': a.collection_id, 't': t, 'q': q})
     con.commit(); print('Done.'); cmd_show(argparse.Namespace(db=a.db, collection_id=a.collection_id))
 
 
 def cmd_delete(a):
     con = connect(a.db)
     if a.kind == 'delivery':
-        r = con.execute('SELECT collection_id, quantity, delivery_date FROM deliveries WHERE delivery_id=?', (a.id,)).fetchone()
+        r = con.execute('SELECT collection_id, quantity, delivery_date FROM deliveries WHERE delivery_id = :id', {'id': a.id}).fetchone()
         if not r: sys.exit('No such delivery')
         what = f'delivery {a.id} ({r["delivery_date"]}, {r["quantity"]} devices)'
     else:
-        r = con.execute('SELECT delivered_qty FROM collections WHERE collection_id=?', (a.id,)).fetchone()
+        r = con.execute('SELECT delivered_qty FROM collections WHERE collection_id = :id', {'id': a.id}).fetchone()
         if not r: sys.exit('No such collection')
         what = f'collection {a.id} and all its deliveries/items ({r["delivered_qty"]} devices)'
     if not a.yes: sys.exit(f'This would delete {what}. Re-run with --yes to confirm (the change is recorded in audit_log).')
-    con.execute('DELETE FROM deliveries WHERE delivery_id=?' if a.kind == 'delivery' else 'DELETE FROM collections WHERE collection_id=?', (a.id,)); con.commit()
+    con.execute('DELETE FROM deliveries WHERE delivery_id = :id' if a.kind == 'delivery' else 'DELETE FROM collections WHERE collection_id = :id', {'id': a.id}); con.commit()
     print(f'Deleted {what}.')
 
 
 def cmd_add_device_type(a):
     con = connect(a.db)
-    g = con.execute('SELECT group_id FROM device_groups WHERE lower(name)=?', (akey(a.group),)).fetchone()
+    g = con.execute('SELECT group_id FROM device_groups WHERE lower(name) = :g', {'g': akey(a.group)}).fetchone()
     if not g: sys.exit('Unknown group. Groups: ' + ', '.join(r[0] for r in con.execute('SELECT name FROM device_groups ORDER BY sort_order')))
-    cur = con.execute('INSERT INTO device_types(name,group_id,is_consumable) VALUES (?,?,?)', (a.name, g[0], 1 if a.consumable else 0))
-    con.execute('INSERT OR IGNORE INTO device_aliases VALUES (?,?)', (akey(a.name), cur.lastrowid)); con.commit(); print(f"Added device type '{a.name}'.")
+    tid = con.execute('INSERT INTO device_types(name,group_id,is_consumable) VALUES (:n,:g,:c) RETURNING device_type_id',
+                      {'n': a.name, 'g': g[0], 'c': bool(a.consumable)}).fetchone()[0]
+    con.execute('INSERT INTO device_aliases(alias, device_type_id) VALUES (:a,:t) ON CONFLICT (alias) DO NOTHING', {'a': akey(a.name), 't': tid})
+    con.commit(); print(f"Added device type '{a.name}'.")
 
 
 def cmd_alias(a):
     con = connect(a.db)
-    if a.kind == 'device': con.execute('INSERT OR REPLACE INTO device_aliases VALUES (?,?)', (akey(a.alias), resolve_device(con, a.target)))
+    if a.kind == 'device':
+        con.execute('INSERT INTO device_aliases(alias, device_type_id) VALUES (:a,:t) ON CONFLICT (alias) DO UPDATE SET device_type_id = excluded.device_type_id',
+                    {'a': akey(a.alias), 't': resolve_device(con, a.target)})
     else:
-        oid, _, _ = resolve_org(con, a.target); con.execute('INSERT OR REPLACE INTO organization_aliases VALUES (?,?,?)', (akey(a.alias), oid, a.site))
+        oid, _, _ = resolve_org(con, a.target)
+        con.execute('INSERT INTO organization_aliases(alias, org_id, site) VALUES (:a,:o,:s) ON CONFLICT (alias) DO UPDATE SET org_id = excluded.org_id, site = excluded.site',
+                    {'a': akey(a.alias), 'o': oid, 's': a.site})
     con.commit(); print('Alias saved.')
 
 
 def cmd_query(a):
+    from sqlalchemy.exc import SQLAlchemyError
     con = connect(a.db, True)
     sql = a.sql.strip().rstrip(';')
-    if not re.match(r'(?is)^\s*(select|with|pragma\s+table_info)\b', sql): sys.exit('query only runs SELECT statements (use the other commands to change data).')
-    try: rows = con.execute(sql).fetchall()
-    except sqlite3.Error as e: sys.exit(f'SQL error: {e}')
+    allowed = r'(?is)^\s*(select|with)\b' if con.postgres else r'(?is)^\s*(select|with|pragma\s+table_info)\b'
+    if not re.match(allowed, sql): sys.exit('query only runs SELECT statements (use the other commands to change data).')
+    try: rows = con.execute(sql.replace(':', '\\:')).fetchall()      # a ':' in the SQL is literal text, not a parameter
+    except SQLAlchemyError as e: sys.exit(f'SQL error: {getattr(e, "orig", e)}')
     show_rows(rows, a.csv, a.limit)
 
 
 def cmd_quality(a):
     con = connect(a.db, True)
-    w, p = ['1=1'], []
-    if a.severity: w.append('severity=?'); p.append(a.severity)
-    if a.fy: w.append('fy_label=?'); p.append(a.fy)
+    w, p = ['1=1'], {}
+    if a.severity: w.append('severity = :s'); p['s'] = a.severity
+    if a.fy: w.append('fy_label = :fy'); p['fy'] = a.fy
     for r in con.execute(f"SELECT issue_id, severity, topic, fy_label, detail FROM data_quality_log WHERE {' AND '.join(w)} ORDER BY CASE severity WHEN 'action' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, issue_id", p):
         print(f"#{r['issue_id']:<3} [{r['severity']:<7}] {r['topic']}{' / FY' + r['fy_label'] if r['fy_label'] else ''}\n      {r['detail']}")
 
@@ -328,7 +350,8 @@ def cmd_check(a):
         print(f'{"OK " if not rows else "!! "} {title}' + ('' if not rows else f'  ({len(rows)})'))
         for r in rows[:15]: print('      ', dict(r)); problems += 1 if rows else 0
     rep('every collection has a delivery', con.execute('SELECT collection_id FROM collections WHERE collection_id NOT IN (SELECT collection_id FROM deliveries)').fetchall())
-    rep('delivery dates fall inside their fiscal year', con.execute("""SELECT d.delivery_id, d.delivery_date, fy.label FROM deliveries d JOIN collections c USING(collection_id) JOIN fiscal_years fy USING(fy_id)
+    rep('delivery dates fall inside their fiscal year', con.execute("""SELECT d.delivery_id, d.delivery_date, fy.label FROM deliveries d JOIN collections c ON c.collection_id = d.collection_id
+                                                                      JOIN fiscal_years fy ON fy.fy_id = c.fy_id
                                                                       WHERE d.delivery_date IS NOT NULL AND d.delivery_date NOT BETWEEN fy.start_date AND fy.end_date""").fetchall())
     rep('delivered_qty equals sum of deliveries', con.execute('SELECT c.collection_id FROM collections c WHERE delivered_qty <> (SELECT COALESCE(SUM(quantity),0) FROM deliveries WHERE collection_id=c.collection_id)').fetchall())
     rep('dated deliveries are present after FY2022-23', con.execute("SELECT delivery_id FROM v_deliveries WHERE delivery_date IS NULL AND fiscal_year <> '2022-23'").fetchall())
@@ -337,7 +360,8 @@ def cmd_check(a):
     for r in var[:a.limit]: print('      ', dict(r))
     nobd = con.execute('SELECT COUNT(*) FROM collections c WHERE NOT EXISTS (SELECT 1 FROM collection_items WHERE collection_id=c.collection_id)').fetchone()[0]
     print(f'..  {nobd} collections have no device breakdown yet')
-    rep('no duplicate deliveries (same org, date, quantity)', con.execute("""SELECT organization, delivery_date, quantity, COUNT(*) n FROM v_deliveries WHERE delivery_date IS NOT NULL GROUP BY 1,2,3 HAVING n>1""").fetchall())
+    rep('no duplicate deliveries (same org, date, quantity)', con.execute("""SELECT organization, delivery_date, quantity, COUNT(*) AS n FROM v_deliveries WHERE delivery_date IS NOT NULL
+                                                                             GROUP BY organization, delivery_date, quantity HAVING COUNT(*) > 1""").fetchall())
     print('\nReconciliation to the printed Grand Summary (non-zero differences only):')
     show_rows(con.execute('SELECT * FROM v_reconciliation WHERE difference <> 0').fetchall())
 
@@ -347,7 +371,7 @@ def cmd_export(a):
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
     con = connect(a.db, True); wb = openpyxl.Workbook(); wb.remove(wb.active)
-    sheets = [('Deliveries', 'SELECT delivery_id, collection_id, fiscal_year, delivery_date, month, fiscal_quarter, category, organization, site, quantity, date_as_recorded, date_note FROM v_deliveries ORDER BY COALESCE(delivery_date,\'0\'), delivery_id'),
+    sheets = [('Deliveries', 'SELECT delivery_id, collection_id, fiscal_year, delivery_date, month, fiscal_quarter, category, organization, site, quantity, date_as_recorded, date_note FROM v_deliveries ORDER BY delivery_date IS NOT NULL, delivery_date, delivery_id'),
               ('Device_Items', 'SELECT collection_id, fiscal_year, category, organization, site, device_group, device_type, is_consumable, quantity FROM v_items ORDER BY fiscal_year, organization'),
               ('FY_Summary', 'SELECT * FROM v_fy_summary'), ('FY_by_Category', 'SELECT * FROM v_fy_category'),
               ('Device_by_FY', 'SELECT * FROM v_device_fy ORDER BY device_group, device_type, fiscal_year'), ('Monthly', 'SELECT * FROM v_monthly ORDER BY month'),
@@ -389,8 +413,8 @@ TEMPLATE_FIXED = ['S/No.', 'Category', 'Organization', 'Delivery Date']
 
 def device_type_of(con, name):
     k = akey(name)
-    r = (con.execute('SELECT device_type_id FROM device_aliases WHERE alias=?', (k,)).fetchone()
-         or con.execute('SELECT device_type_id FROM device_types WHERE lower(name)=?', (k,)).fetchone())
+    r = (con.execute('SELECT device_type_id FROM device_aliases WHERE alias = :k', {'k': k}).fetchone()
+         or con.execute('SELECT device_type_id FROM device_types WHERE lower(name) = :k', {'k': k}).fetchone())
     return r[0] if r else None
 
 
@@ -532,7 +556,7 @@ def read_section_sheet(con, ws, hr):
             qty = int(tot) if tot else sum(items.values())
             if qty <= 0: raise ValueError(f"'{org}' has no device counts or TOTAL")
             if not cat: raise ValueError('row is above the first category block')
-            exists = con.execute('SELECT 1 FROM organization_aliases WHERE alias=? UNION SELECT 1 FROM organizations WHERE lower(name)=?', (akey(org), akey(org))).fetchone()
+            exists = con.execute('SELECT 1 FROM organization_aliases WHERE alias = :k UNION SELECT 1 FROM organizations WHERE lower(name) = :k', {'k': akey(org)}).fetchone()
             plans.append((n, d, org, cat, None, qty, items, None, bool(exists)))
         except (ValueError, SystemExit) as e: errors.append(f'row {n}: {e}')
     return plans, errors
@@ -563,7 +587,7 @@ def cmd_import(a):
                 v = row[i]
                 if v not in (None, '', 0):
                     did = resolve_device(con, h); items[did] = items.get(did, 0) + int(v)
-            exists = con.execute('SELECT 1 FROM organization_aliases WHERE alias=? UNION SELECT 1 FROM organizations WHERE lower(name)=?', (akey(org), akey(org))).fetchone()
+            exists = con.execute('SELECT 1 FROM organization_aliases WHERE alias = :k UNION SELECT 1 FROM organizations WHERE lower(name) = :k', {'k': akey(org)}).fetchone()
             if not exists and not cat: raise SystemExit(f"row {n}: new organisation '{org}' needs a category")
             plans.append((n, d, org, cat, g('site'), qty, items, g('notes'), bool(exists)))
         except SystemExit as e: errors.append(f'row {n}: {e}')
@@ -580,14 +604,14 @@ def import_plans(con, a, plans, errors):
     if not a.commit: print(f'\nDry run OK: {len(plans)} deliveries ready. Re-run with --commit to write them.'); return
     for n, d, org, cat, site, qty, items, note, exists in plans:
         oid, alias_site, _ = resolve_org(con, org, cat if not exists else None)
-        cname = cat or con.execute('SELECT c.name FROM organizations o JOIN org_categories c ON c.category_id=o.default_category_id WHERE org_id=?', (oid,)).fetchone()[0]
+        cname = cat or usual_category(con, oid)
         new_collection(con, fy_of(d), oid, resolve_category(con, cname), (site or alias_site), d, qty, items, d, note, f'import:{os.path.basename(a.file)}!{n}')
     con.commit(); print(f'\nImported {len(plans)} deliveries.')
 
 
 def main():
     p = argparse.ArgumentParser(description='E-waste collection database tool', formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    p.add_argument('--db', default=DEFAULT_DB)
+    p.add_argument('--db', default=None, metavar='FILE', help='use this SQLite file instead of the configured database (default: Supabase, or ewaste.db with USE_SQLITE=1)')
     sub = p.add_subparsers(dest='cmd', required=True)
     def S(name, fn, help, csv_=True, limit=True):
         s = sub.add_parser(name, help=help); s.set_defaults(fn=fn)
@@ -619,7 +643,10 @@ def main():
     s = S('import-xlsx', cmd_import, 'load deliveries from the entry sheet', False, False); s.add_argument('file'); s.add_argument('--commit', action='store_true')
     a = p.parse_args()
     if getattr(a, 'limit', None) == 0: a.limit = None
-    a.fn(a)
+    try:
+        a.fn(a)
+    finally:
+        db.close_open()
 
 
 if __name__ == '__main__':

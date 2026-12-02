@@ -8,11 +8,15 @@ There are three ways in:
 - **The command line** (`ewaste.py`): for the person who maintains the data. Everything the website does, plus corrections and deletions.
 - **The notebook** (`ewaste_analysis.ipynb`): the same charts as the website, for analysis in Jupyter.
 
-All three read and write the same file, `ewaste.db`.
+The website and the command line read and write the online database on **Supabase (Postgres)**, set by `DATABASE_URL` in `.env`. `ewaste.db` is kept as the offline copy and the rollback: set `USE_SQLITE=1` to use it instead. The notebook still reads `ewaste.db`. See [MIGRATION.md](MIGRATION.md) for setup, verification, rollback and deployment.
 
 | File | What it is |
 | --- | --- |
-| `ewaste.db` | The database (SQLite, one file). **Back this file up.** |
+| `ewaste.db` | The original SQLite database: the offline copy and rollback (`USE_SQLITE=1`). |
+| `db.py` | Where the database is: builds the connection from `DATABASE_URL`, or uses `ewaste.db` with `USE_SQLITE=1`. |
+| `.env` / `.env.example` | Your Supabase connection string (`.env`, never committed) and a template for it. |
+| `pg_schema.sql` | The Postgres tables, views, triggers and row level security. |
+| `migrate_sqlite_to_postgres.py`, `verify_migration.py` | Copy `ewaste.db` into Supabase, and check the copy matches. |
 | `app.py` | The website. |
 | `run_app.bat` | Double-click to start the website. |
 | `.streamlit/config.toml` | Website settings: port 8501, upload limit, brand colours. |

@@ -1,6 +1,9 @@
 pandas>=1.5
 matplotlib>=3.5
 notebook>=6.5
-openpyxl>=3.0   # Excel import/export
-streamlit>=1.46 # web app (app.py)
-plotly>=5.20    # web app charts
+openpyxl>=3.0          # Excel import/export
+streamlit>=1.46        # web app (app.py)
+plotly>=5.20           # web app charts
+sqlalchemy>=2.0        # database access (Supabase Postgres or local SQLite)
+psycopg[binary]>=3.1   # Postgres driver
+python-dotenv>=1.0     # reads DATABASE_URL from .env

@@ -7,3 +7,11 @@ __pycache__/
 
 # Created by the web app at run time
 ewaste_project/backups/
+
+# Secrets: never commit (see ewaste_project/.env.example)
+.env
+**/.env
+**/.streamlit/secrets.toml
+
+# Copy of ewaste.db taken before the Postgres migration
+ewaste_project/pre_migration_backup/
