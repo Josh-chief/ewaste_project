@@ -28,6 +28,7 @@ RULES = [
  (r'national communications secretariat', 'National Communications Secretariat', None),
  (r'transport (and|&) safety|^ntsa', 'National Transport and Safety Authority (NTSA)', None),
  (r'biosafety', 'National Biosafety Authority', None),
+ (r'wildlife service|\bkws\b', 'Kenya Wildlife Service (KWS)', None),
  (r'maritime authority', 'Kenya Maritime Authority (KMA)', None),
  (r'ports authority', 'Kenya Ports Authority (KPA)', None),
  (r'investment authority', 'Kenya Investment Authority', None),

@@ -1,6 +1,6 @@
 # E-waste Collections Kenya
 
-**A cleaned, queryable database of 47,955 e-waste devices that 134 public organisations delivered to ICT Authority, FY2022-23 to FY2026-27, with a Streamlit dashboard and an analysis notebook.**
+**A cleaned, queryable database of 49,092 e-waste devices that 135 public organisations delivered to ICT Authority, FY2022-23 to FY2026-27, with a Streamlit dashboard and an analysis notebook.**
 
 ![Python](https://img.shields.io/badge/python-3.13-blue)
 ![Database](https://img.shields.io/badge/database-Supabase%20Postgres%20%7C%20SQLite-3ecf8e)
@@ -11,7 +11,7 @@
 
 | What | Why | Result |
 | --- | --- | --- |
-| Turns a 16-sheet Excel workbook of e-waste collections into a relational database, a website and a notebook. | Inconsistent names, mixed date formats and two disagreeing totals made the workbook hard to analyse or trust. | One source of truth: 273 dated deliveries, 57 device types in 13 groups, every cleaning decision logged, and totals reconciled to the printed summary. |
+| Turns a 16-sheet Excel workbook of e-waste collections into a relational database, a website and a notebook. | Inconsistent names, mixed date formats and two disagreeing totals made the workbook hard to analyse or trust. | One source of truth: 274 dated deliveries, 62 device types in 13 groups, every cleaning decision logged, and totals reconciled to the printed summary. |
 
 ---
 
@@ -32,27 +32,36 @@ For day-to-day use of the website and the command line, see the **[User guide](e
 
 ## Key insights
 
-Figures are from the database as of the last recorded delivery (23 Nov 2026). FY2026-27 is still in progress.
+Figures are from the database as of the last recorded delivery (16 Dec 2026). FY2026-27 is still in progress.
 
-- **47,955 devices from 134 organisations** in 273 deliveries over five fiscal years.
+- **49,092 devices from 135 organisations** in 274 deliveries over five fiscal years.
 - **FY2024-25 was the peak year: 14,098 devices**, up 59% on FY2023-24 (8,848). FY2025-26 fell 25% to 10,527.
 - **The number of organisations delivering rose from 38 to 67** between FY2022-23 and FY2025-26, even as total volume fell from its peak.
-- **State Corporations supply 61% of all devices** (29,217). Their share of each year's total grew from 31% in FY2022-23 to 83% in FY2025-26.
-- **Computers are the largest device group** (9,147 of the 39,063 non-consumable items). The top types are Desktop / CPU (6,874), UPS (6,348) and Monitor (5,899). Consumables such as toner and batteries add another 8,938 items.
+- **State Corporations supply 62% of all devices** (30,354). Their share of each year's total grew from 31% in FY2022-23 to 83% in FY2025-26.
+- **Computers are the largest device group** (9,192 of the 40,200 non-consumable items). The top types are Desktop / CPU (6,874), UPS (6,507) and Monitor (5,899). Consumables such as toner and batteries add another 8,938 items.
 
 ![Devices collected per fiscal year, by organisation type](docs/images/devices_by_fy.png)
 *Collections peaked at 14,098 devices in FY2024-25, driven by State Corporations, whose share rose from 31% to 83% of each year's total.*
 
 ## Data
 
-**Source:** `Grand_Summary_of_Devices_Collected_1.xlsx`, an internal ICT Authority workbook with 16 sheets. It has six delivery-summary sheets (one row per dated delivery) and five device-breakdown sheets (one row per organisation per year, one column per device type). The workbook is not included in this repository. <!-- TODO: say whether the workbook can be shared and where -->
+**Source:** `Grand Summary of Devices Collected (3).xlsx` (the December 2026 update of the original `Grand_Summary_of_Devices_Collected_1.xlsx`), an internal ICT Authority workbook with 16 sheets. It has six delivery-summary sheets (one row per dated delivery) and five device-breakdown sheets (one row per organisation per year, one column per device type). The workbook is not included in this repository. <!-- TODO: say whether the workbook can be shared and where -->
 
 | | |
 | --- | --- |
-| **Time coverage** | FY2022-23 to FY2026-27 (Kenyan fiscal year, 1 July – 30 June). Dated deliveries run from 28 Jul 2023 to 23 Nov 2026. |
+| **Time coverage** | FY2022-23 to FY2026-27 (Kenyan fiscal year, 1 July – 30 June). Dated deliveries run from 28 Jul 2023 to 16 Dec 2026. |
 | **Granularity** | One row per dated delivery. The device-type breakdown is recorded per *collection* (one organisation's consignment in one fiscal year), not per delivery. |
-| **Coverage** | 134 organisations in 6 categories: State Corporation, State Department, Public University, TVET, County Government, Private Sector. The source records no county or region. |
-| **Size** | 5 fiscal years · 255 collections · 273 deliveries · 2,135 device-item rows · 57 device types in 13 groups |
+| **Coverage** | 135 organisations in 6 categories: State Corporation, State Department, Public University, TVET, County Government, Private Sector. The source records no county or region. |
+| **Size** | 5 fiscal years · 256 collections · 274 deliveries · 2,155 device-item rows · 62 device types in 13 groups |
+
+### Data updates
+
+| Date loaded | Workbook | What changed |
+| --- | --- | --- |
+| 26 Nov 2026 | `Grand_Summary_of_Devices_Collected_1.xlsx` | Initial load: 273 deliveries, 255 collections, 134 organisations, 47,955 devices. |
+| 17 Dec 2026 | `Grand Summary of Devices Collected (3).xlsx` | All 273 earlier deliveries and 255 breakdowns were unchanged. One new delivery was added: Kenya Wildlife Service (KWS), 1,137 devices on 16 Dec 2026, with a full device breakdown. It is a new organisation, and its delivery added 22 new device spellings and 5 new device types (Mobile Phone, Two-Way Radio, Solar Panel / Controller, POS / Card Terminal, Assorted Printers / Scanners / Copiers). FY2026-27 is now 6,145 devices from 15 organisations. Added through the database, so `audit_log` keeps both loads. |
+
+Each update is compared with the database before loading: deliveries and breakdowns are matched by their source cell, and only rows that are new are added. A rebuild from the newest workbook gives the same figures.
 
 ### Data dictionary
 
@@ -85,15 +94,15 @@ The two analysis views most queries need. Both exist in Postgres and SQLite.
 | `organization` | text | Canonical organisation name | `State Department for Public Service and Human Capital Development` |
 | `site` | text | Branch or site, if any | `NULL` |
 | `device_group` | text | One of 13 groups | `Computers` |
-| `device_type` | text | One of 57 canonical device types | `Desktop / CPU` |
+| `device_type` | text | One of 62 canonical device types | `Desktop / CPU` |
 | `is_consumable` | boolean (0/1 in SQLite) | Toner, batteries, media, cables: bulk items that distort unit counts | `false` |
 | `quantity` | integer | Units of this type in the collection | `92` |
 
 ### Known limitations
 
-- **Two totals disagree.** The dated delivery list sums to **47,955**; the printed Grand Summary sums to **47,917**. The +38 difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list.
+- **Two totals disagree.** The dated delivery list sums to **49,092**; the printed Grand Summary sums to **49,054**. The +38 difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list.
 - **FY2022-23 has no delivery dates**, so monthly and within-year analysis starts in FY2023-24.
-- **Breakdowns don't always match deliveries.** In 16 of 255 collections, the device-type counts don't add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana −49). Both figures are kept, so itemised totals (48,001) differ slightly from delivered totals.
+- **Breakdowns don't always match deliveries.** In 16 of 256 collections, the device-type counts don't add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana −49). Both figures are kept, so itemised totals (49,138) differ slightly from delivered totals.
 - **No geography.** The workbook records organisations, not counties, so there is no regional breakdown.
 - **Category is as recorded.** An organisation's type comes from each year's sheet. The few organisations recorded under two types are counted under each.
 
@@ -101,11 +110,11 @@ The two analysis views most queries need. Both exist in Postgres and SQLite.
 
 1. **Extract.** `etl/extract_deliveries.py` reads the six delivery-summary sheets (organisation, quantity, date). `etl/extract_breakdown.py` reads the five wide breakdown sheets, each with its own header row and column range.
 2. **Standardise organisations.** `etl/org_rules.py` maps every raw spelling to a canonical organisation and optional site, using ordered regex rules on the lower-cased name. Every spelling is stored in `organization_aliases`, so new ones can be added without code changes.
-3. **Standardise devices.** `etl/device_map.py` maps each raw column header to one of 57 device types in 13 groups. The mapping is stored in `device_aliases`. Seven types are flagged as consumables so they can be excluded from unit counts.
+3. **Standardise devices.** `etl/device_map.py` maps each raw column header to one of 62 device types in 13 groups. The mapping is stored in `device_aliases`. Seven types are flagged as consumables so they can be excluded from unit counts.
 4. **Match.** `etl/match.py` pairs each breakdown row with its delivery rows within the same fiscal year, using token-based fuzzy matching with an abbreviation list (for example `kengen`, `ksg`, `kebs`). Each pair becomes a *collection* with one or more *deliveries*.
 5. **Clean dates.** 12 FY2024-25 dates that Excel stored day/month-swapped were swapped back. One year typo (`27th March 2025` in FY2023-24) was read as 2024. Cells with several dates use the first. The original text is always kept in `date_as_recorded`.
-6. **Log every judgement call.** 45 decisions are recorded in `data_quality_log` with severity, fiscal year and source cell.
-7. **Reconcile.** The printed summary figures are stored verbatim in `reported_summary`, and `v_reconciliation` compares them with the database by year and organisation type. One stray printed figure (5,260) disagrees with its own column total (5,008); the database uses 5,008.
+6. **Log every judgement call.** 46 decisions are recorded in `data_quality_log` with severity, fiscal year and source cell.
+7. **Reconcile.** The printed summary figures are stored verbatim in `reported_summary`, and `v_reconciliation` compares them with the database by year and organisation type. Two loose printed figures under the FY2026-27 column (2,200 and 8,345, which is the 6,145 column total plus 2,200) have no organisation or date; the database uses the column total, 6,145.
 
 **Assumptions:** the dated delivery list is the source of truth for quantities. A collection's fiscal year is the year of the sheet it appears in. New deliveries go into the fiscal year their date falls in.
 
@@ -341,16 +350,16 @@ Drawn from the database by [`make_readme_charts.py`](ewaste_project/make_readme_
 *The number of organisations delivering rose from 38 to 67 in three years, but each year 23–33 organisations that delivered the year before did not return.*
 
 ![Top device types](docs/images/top_devices.png)
-*Desktop / CPU (6,874), UPS (6,348) and monitors (5,899) are the most-collected device types.*
+*Desktop / CPU (6,874), UPS (6,507) and monitors (5,899) are the most-collected device types.*
 
 ![Average share of the year's devices by month](docs/images/seasonality.png)
 *Deliveries bunch up at the end of the fiscal year: June alone brings 26% of a typical year's devices, and May and June together about 40%. September, October and December bring almost none.*
 
 ## Reproducibility & data quality checks
 
-- **Rebuild from source.** Set `SRC` at the top of `etl/extract_deliveries.py` to the workbook path, then run `cd etl && python build_db.py ../ewaste.db`. This replaces the database.
+- **Rebuild from source.** Put the workbook next to `app.py` as `Grand Summary of Devices Collected (3).xlsx`, or set `EWASTE_SRC` to its path, then run `cd etl && python build_db.py ../ewaste.db`. This replaces the database and starts a fresh audit log. To bring in a newer copy of the workbook without losing history, add only the new rows (see *Data updates* below).
 - **Integrity checks.** `python ewaste.py check` verifies that every collection has a delivery, dates fall inside their fiscal year, there are no duplicate deliveries, and more. It also lists breakdown-vs-delivered variances and the reconciliation to the printed summary. The same checks are on the website's **Checks & history** page.
-- **Data-quality log.** `python ewaste.py quality` lists all 45 cleaning decisions, with the source cell for each.
+- **Data-quality log.** `python ewaste.py quality` lists all 46 cleaning decisions, with the source cell for each.
 - **Migration verification.** `verify_migration.py` compares SQLite and Postgres on row counts, the sum, min and max of every numeric, date and flag column, the full output of all nine views, and 20 random rows per table, field by field.
 - **Audit trail.** Database triggers write every insert, update and delete to `audit_log`, with old and new values.
 - **Charts regenerate from data.** `python make_readme_charts.py` redraws every chart in this README from `ewaste.db` (add `--live` to read Supabase instead). Re-run it after new deliveries and update the captions.

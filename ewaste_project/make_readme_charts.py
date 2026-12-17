@@ -58,7 +58,7 @@ def style(ax, grid_axis="y"):
 
 
 def fy_labels(fys, partial):
-    """'2026-27' -> 'FY2026-27\\n(to 23 Nov)' for the year still in progress."""
+    """'2026-27' -> 'FY2026-27\\n(to 16 Dec)' for the year still in progress."""
     return [f"FY{fy}" + (f"\n(to {partial[1]})" if fy == partial[0] else "") for fy in fys]
 
 

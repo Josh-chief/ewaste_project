@@ -1,6 +1,6 @@
 # E-waste collections database
 
-Records of the e-waste that organisations deliver to ICT Authority, built from `Grand_Summary_of_Devices_Collected_1.xlsx` (16 sheets, FY2022-23 to FY2026-27, deliveries to 23 Nov 2026).
+Records of the e-waste that organisations deliver to ICT Authority, built from `Grand_Summary_of_Devices_Collected_1.xlsx` and its December 2026 update, `Grand Summary of Devices Collected (3).xlsx` (16 sheets, FY2022-23 to FY2026-27, deliveries to 16 Dec 2026).
 
 There are three ways in:
 
@@ -159,8 +159,8 @@ python ewaste.py quality    # the data-quality log
 
 - **collections**: one organisation's consignment in one fiscal year (the unit the device breakdown belongs to).
 - **deliveries**: dated drop-offs that make up a collection. A collection's `delivered_qty` is kept equal to the sum of its deliveries automatically.
-- **collection_items**: device-type counts for a collection (57 standard types in 13 groups, e.g. Desktop / CPU, Laptop, UPS, Monitor).
-- **organizations** (134, each with a category such as State Corporation) and **organization_aliases**; **device_types** and **device_aliases**. Aliases map the many spellings in the workbook to one name, and you can teach the tool new ones.
+- **collection_items**: device-type counts for a collection (62 standard types in 13 groups, e.g. Desktop / CPU, Laptop, UPS, Monitor).
+- **organizations** (135, each with a category such as State Corporation) and **organization_aliases**; **device_types** and **device_aliases**. Aliases map the many spellings in the workbook to one name, and you can teach the tool new ones.
 - **audit_log** records every change, from the website or `ewaste.py`; **data_quality_log** records every judgement call made while loading the workbook.
 - Fiscal years run 1 July to 30 June.
 
@@ -168,11 +168,11 @@ Ready-made views for analysis: `v_fy_summary`, `v_fy_category`, `v_monthly`, `v_
 
 ## Things to know about the data
 
-- **Two totals.** The dated delivery list adds up to 47,955 devices; the printed Grand Summary adds up to 47,917. The difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list; `check` and the website's Reconciliation tab show the differences by organisation type.
+- **Two totals.** The dated delivery list adds up to 49,092 devices; the printed Grand Summary adds up to 49,054. The difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list; `check` and the website's Reconciliation tab show the differences by organisation type.
 - **FY2022-23 has no delivery dates**, so monthly and within-year views start in FY2023-24.
 - **Date repairs.** 12 FY2024-25 dates that Excel stored with day and month swapped were swapped back, and one year typo ('27th March 2025' in FY2023-24) was read as 2024. Cells with several dates use the first date. The original value is kept in `deliveries.date_as_recorded`.
 - **Breakdown vs delivered.** In 16 collections the device-type counts do not add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana -49). Both figures are kept; `v_collection_check` lists them.
-- A stray figure of 5,260 in the printed Summary sheet disagrees with that column's total of 5,008; the database uses 5,008.
+- Two loose figures sit under the FY2026-27 column of the printed Summary sheet: 2,200 (cell P13) and 8,345 (P14, the 6,145 column total plus 2,200). They have no organisation or date, so they are not used; the database uses 6,145. (The November workbook had 5,260 in P14 against a total of 5,008.)
 
 ## The analysis notebook
 
@@ -187,7 +187,9 @@ jupyter notebook ewaste_analysis.ipynb
 
 ## Rebuilding from the workbook
 
-Edit `SRC` at the top of `etl/extract_deliveries.py` and `etl/extract_breakdown.py` to point at the workbook, then `cd etl && python build_db.py ../ewaste.db`. This replaces the database, so everything added or corrected since (through the website or `ewaste.py`) is lost.
+Put the workbook next to `app.py` as `Grand Summary of Devices Collected (3).xlsx`, or set the `EWASTE_SRC` environment variable to its path, then `cd etl && python build_db.py ../ewaste.db`. This replaces the database, so everything added or corrected since (through the website or `ewaste.py`) is lost.
+
+When a newer copy of the workbook arrives, don't rebuild the live database. Compare it with the database first, and add only the new deliveries (website **Add a delivery**, or `ewaste.py add` / `import-xlsx`). That keeps the change history. If its device columns use new names, map them first: `ewaste.py alias device "<column name>" "<device type>"`, or `ewaste.py add-device-type` for something new. Add the same names to `etl/device_map.py` (and new organisations to `etl/org_rules.py`), so a rebuild gives the same result.
 
 ## Working with it in other tools
 

@@ -427,6 +427,23 @@ def data_notes():
         st.page_link(PAGES["Records"][0], label="See the details in Checks & history", icon=":material/arrow_forward:")
 
 
+def latest_deliveries(n=6):
+    """The most recent deliveries, so a new batch of records is visible on the overview straight away."""
+    t = Q(f"""SELECT delivery_date, organization, site, category, quantity, fiscal_year FROM v_deliveries
+              WHERE delivery_date IS NOT NULL ORDER BY delivery_date DESC, delivery_id DESC LIMIT {int(n)}""")
+    if t.empty:
+        return
+    t["organization"] = t.organization + t.site.map(lambda s: f" — {s}" if isinstance(s, str) and s else "")
+    t["fiscal_year"] = "FY" + t.fiscal_year
+    with card("latest"):
+        html_block('<p class="ew-title">Latest deliveries</p>')
+        st.dataframe(t.drop(columns="site"), hide_index=True, width="stretch",
+                     column_config={"delivery_date": "Date", "organization": "Organisation", "category": "Type",
+                                    "quantity": st.column_config.NumberColumn("Devices", format="localized"),
+                                    "fiscal_year": "Fiscal year"})
+        st.page_link(PAGES["View"][2], label="All deliveries", icon=":material/arrow_forward:")
+
+
 def org_flow(summ, last, row):
     """New, returning and lapsed organisations per fiscal year, plus who to follow up."""
     # one row per year and organisation: devices, last delivery, and the type recorded on that last delivery
@@ -644,6 +661,7 @@ def page_overview():
 
     data_notes()
     year_table(summ, last)
+    latest_deliveries()
     with card("more"):
         html_block('<p class="ew-title">Charts</p><div class="ew-sub" style="margin-bottom:6px">Trends by year and '
                    'organisation type, new and lapsed organisations, the yearly pattern and outlook, month by month, '
@@ -745,7 +763,7 @@ def page_charts():
         fig.update_layout(hovermode="x unified")
         if cur in start and not row.loc[cur, "is_complete"]:
             fig.add_vline(x=(last - start[cur]).days, line_dash="dot", line_color=MUTED, line_width=1.5,
-                          annotation_text=f"Today ({day_mon(last)})", annotation_position="top left",
+                          annotation_text=f"Last delivery ({day_mon(last)})", annotation_position="top left",
                           annotation_font=dict(size=CHART_FONT - 2, color=MUTED))
         undated = [f for f in summ.fiscal_year if f not in dated_fys]
         chart("Cumulative devices through the fiscal year", style(fig, 380),

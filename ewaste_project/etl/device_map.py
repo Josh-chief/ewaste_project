@@ -23,8 +23,9 @@ RULES = [
  (r'^(tv stands?|tv antenna)$', 'TV Stand / Antenna', 'Displays & TVs'),
  (r'^(tv decoder|decoder)$', 'TV Decoder', 'Displays & TVs'),
  # ---- Printing & imaging
+ (r'^assorted printers/scanners/photocop(y|ies|iers)$', 'Assorted Printers / Scanners / Copiers', 'Printing & Imaging'),   # one mixed count; not split
  (r'^(printers?|drum printers|printer tray|wheel writers|afinia 3d|printer finisher|finisher)$', 'Printer', 'Printing & Imaging'),
- (r'^(etr printers|etr machine)$', 'ETR / Thermal Printer', 'Printing & Imaging'),
+ (r'^(etr printers|etr machine|receipt printers?|elec?ronic cash registers?)$', 'ETR / Thermal Printer', 'Printing & Imaging'),
  (r'^(photocopiers?|image runner)$', 'Photocopier', 'Printing & Imaging'),
  (r'^scanners?$', 'Scanner', 'Printing & Imaging'),
  (r'^(toners?|tonner/catridges|used tonners|tonners shocks|toner kits|cartridges|catridges|water toner)$', 'Toner / Cartridge', 'Printing & Imaging'),
@@ -33,20 +34,23 @@ RULES = [
  (r'^ups$', 'UPS', 'Power'),
  (r'^ups batteries$', 'UPS Battery', 'Power'),
  (r'^(battery|batteries|dry cells/gaston batteries|battery chargers)$', 'Battery / Dry Cell', 'Power'),
- (r'^(power supply|power unit|inverter|generator|voltage stabilizer|stabilizer|automatic voltage (switcher|regulator)|power edge|circuit breaker|75-amp)$', 'Power Supply / Regulator', 'Power'),
+ (r'^(solar panels?|solar chargers? controllers?)$', 'Solar Panel / Controller', 'Power'),
+ (r'^(power supply|power supply unit|radio power supply|power unit|inverter|dc-ac inverter|power meter|handheld radio call chargers?|pdq chargers?|generator|voltage stabilizer|stabilizer|automatic voltage (switcher|regulator)|power edge|circuit breaker|75-amp)$', 'Power Supply / Regulator', 'Power'),
  (r'^(power cable|power strip|power sockets|sockets|extension cables?|exstension cables|ethernet cables|earth cable|vga &hdmi cables|assorted cables|cables rack|junction box)$', 'Cables & Power Strips', 'Cables & Accessories'),
  # ---- Networking
  (r'^(routers?|d-link|modem|gateway|media converter|nanostation)$', 'Router / Modem', 'Networking'),
- (r'^(switch|network switch|switch boards|hub|patch panel|servers/switches)$', 'Network Switch / Hub', 'Networking'),
+ (r'^(switch|network switch|switch boards|hub|patch panel|servers/switches|routers/switches)$', 'Network Switch / Hub', 'Networking'),
  (r'^(wifi access points?|access points?)$', 'Wi-Fi Access Point', 'Networking'),
- (r'^(firewalls?|load balancers|internet devices|raw web|relate)$', 'Firewall / Other Network Device', 'Networking'),
+ (r'^(firewalls?|load balancers|internet devices|raw web|relate|satel(l)?ight terminals?)$', 'Firewall / Other Network Device', 'Networking'),
  # ---- Servers & storage
  (r'^(servers?|server rack|server rail|power edge)$', 'Server / Rack', 'Servers & Storage'),
  (r'^(hard disk|hard drive|hdd/sdd|disk raid|storage|compaq drive|tape readers.*|tape library|cd drive)$', 'Hard Disk / Storage', 'Servers & Storage'),
  (r'^(diskette|diskettes / dvds|cdw|cd-r|assorted video tapes|disco burner|floppy disk)$', 'Optical / Magnetic Media', 'Servers & Storage'),
  # ---- Telecom
- (r'^(telephone (sets|headsets|heads)|landline|exchange panasonic|ip phones?|iip phone|voip|pabx|pbx machine|panasonic tor 200)$', 'Telephone / IP Phone', 'Telecom'),
+ (r'^(telephone (sets|headsets|heads)|landline|exchange panasonic|ip phones?|iip phone|voip|pabx|telephone pabx|pbx machine|panasonic tor 200)$', 'Telephone / IP Phone', 'Telecom'),
  (r'^(fax machines?|fax modem)$', 'Fax Machine', 'Telecom'),
+ (r'^mobile phones?$', 'Mobile Phone', 'Telecom'),
+ (r'^(handheld radio calls?|radio call hf transreceivers?|winkink radios)$', 'Two-Way Radio', 'Telecom'),   # 'winkink' read as a radio type; see data_quality_log
  (r'^(headsets?|headphones)$', 'Headset', 'Telecom'),
  # ---- Audio / visual
  (r'^(projectors?|projector stand)$', 'Projector', 'Audio-Visual'),
@@ -55,11 +59,12 @@ RULES = [
  (r'^(speakers?|computer speakers|sound system|sound mixer|sound receiver|amplifier|woofer|wireless receiver|mediacom air receiver)$', 'Speakers / Sound Equipment', 'Audio-Visual'),
  (r'^(microphones?|mouth pieces|digital conf system)$', 'Microphone / Conferencing', 'Audio-Visual'),
  (r'^(cctv camera|cameras?|digital camera|rf signal generator|video sync generator|digital time base corrector|colour corrector|universal counter|radio)$', 'Camera / CCTV / Broadcast', 'Audio-Visual'),
- (r'^(biometric (system|fingherprint unit)|biomertic handpunch|digital targets|digital gargets|electric guard|sensors|gps device)$', 'Biometric / Security / Sensor', 'Audio-Visual'),
+ (r'^(biometric (system|fingherprint unit)|biomertic handpunch|digital targets|digital gargets|electric guard|electric fence energi[sz]ers?|sensors|gps device)$', 'Biometric / Security / Sensor', 'Audio-Visual'),
  # ---- Office equipment
  (r'^(shredders?)$', 'Shredder', 'Office Equipment'),
  (r'^(typewriter|type writer)$', 'Typewriter', 'Office Equipment'),
  (r'^calculators?$', 'Calculator', 'Office Equipment'),
+ (r'^(pdq machines?|card readers?|validators?)$', 'POS / Card Terminal', 'Office Equipment'),
  (r'^(money counter|cashcounter|multideck scales|weigh tronix indicator|digital weight machine)$', 'Money Counter / Scales', 'Office Equipment'),
  (r'^(binding machines?|binder|staplers|laminotor|animation machine|document processors|white boards)$', 'Binding / Stationery Machine', 'Office Equipment'),
  # ---- Appliances

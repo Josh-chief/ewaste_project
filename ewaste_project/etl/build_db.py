@@ -36,7 +36,8 @@ def parse_grand_summary(wb):
         for c, fy in fycols.items():
             q, n = ws.cell(r, c).value, ws.cell(r, c + 1).value
             rows.append((fy, cat, int(q) if isinstance(q, (int, float)) else None, int(n) if isinstance(n, (int, float)) else None))
-    extras = {'grand_total_devices': ws.cell(17, 8).value, 'grand_total_orgs': ws.cell(18, 8).value, 'stray_P14': ws.cell(14, 16).value}
+    extras = {'grand_total_devices': ws.cell(17, 8).value, 'grand_total_orgs': ws.cell(18, 8).value,
+              'stray_P13': ws.cell(13, 16).value, 'stray_P14': ws.cell(14, 16).value}
     return rows, extras
 
 
@@ -50,14 +51,16 @@ def main():
     gs_rows, gs_extra = parse_grand_summary(wb)
 
     con = sqlite3.connect(OUT); cur = con.cursor()
-    cur.executescript(open(os.path.join(HERE, 'schema.sql')).read())
+    schema = next(p for p in (os.path.join(HERE, 'schema.sql'), os.path.join(os.path.dirname(HERE), 'schema.sql')) if os.path.exists(p))
+    cur.executescript(open(schema, encoding='utf-8').read())
     log = []   # (severity, topic, fy, detail, source_ref)
 
     # ---- reference data
+    last_cur = max(dt.date.fromisoformat(d['date']) for d in dels if d['fy'] == FY_LIST[-1] and d['date'])
     for i, fy in enumerate(FY_LIST, 1):
         lo, hi = XD.fy_bounds(fy)
-        cur.execute('INSERT INTO fiscal_years VALUES (?,?,?,?,?,?)', (i, fy, lo.isoformat(), hi.isoformat(), 0 if fy == '2026-27' else 1,
-                    'In progress: deliveries recorded up to 23 Nov 2026' if fy == '2026-27' else ('No delivery dates were recorded for this year' if fy == '2022-23' else None)))
+        cur.execute('INSERT INTO fiscal_years VALUES (?,?,?,?,?,?)', (i, fy, lo.isoformat(), hi.isoformat(), 0 if fy == FY_LIST[-1] else 1,
+                    f'In progress: deliveries recorded up to {last_cur.day} {last_cur:%b %Y}' if fy == FY_LIST[-1] else ('No delivery dates were recorded for this year' if fy == '2022-23' else None)))
     fy_id = {fy: i for i, fy in enumerate(FY_LIST, 1)}
     for i, c in enumerate(XD.CATS, 1): cur.execute('INSERT INTO org_categories VALUES (?,?,?)', (i, c, i))
     cat_id = {c: i for i, c in enumerate(XD.CATS, 1)}
@@ -172,7 +175,16 @@ def main():
     for i in bd_issues:
         L('info', 'Stray cell', '2026-27', f"Value {i['value']} sits under an unlabeled column ({i['col']}) in the totals area of '{i['sheet']}'; ignored.", f"{i['sheet']}!{i['row']}")
     if gs_extra['stray_P14']:
-        L('warning', 'Grand Summary', '2026-27', f"A loose number ({int(gs_extra['stray_P14']):,}) sits under the FY2026-27 total on the Summary sheet (cell P14) while the column total is 5,008. Not used. If 5,260 is the latest count, about 252 units are missing from the detail sheets.", 'Summary of Devices Collected !P14')
+        p12 = sum((r[2] or 0) for r in gs_rows if r[0] == '2026-27')
+        p13, p14 = gs_extra['stray_P13'], int(gs_extra['stray_P14'])
+        msg = f"Loose numbers sit under the FY2026-27 total ({p12:,}, cell P12) on the Summary sheet: "
+        if isinstance(p13, (int, float)) and p12 + int(p13) == p14:
+            msg += (f"P13 = {int(p13):,} and P14 = {p14:,}, i.e. P14 = P12 + P13. The {int(p13):,} has no organisation or date, so it may be devices "
+                    "expected or received but not yet entered on the detail sheets. Neither number is used.")
+        else:
+            msg += f"P14 = {p14:,}. Not used."
+        msg += " (In the workbook loaded on 26 Nov 2026, P14 read 5,260 against a column total of 5,008.)"
+        L('warning', 'Grand Summary', '2026-27', msg, 'Summary of Devices Collected !P13:P14')
     # verify partial sheets == combined sheet (FY24-25)
     wb2 = openpyxl.load_workbook(XD.SRC, data_only=True)
     comb = {(akey(b['org_raw']), b['total_reported']): dict(b['items']) for b in bds if b['fy'] == '2024-25'}
@@ -216,6 +228,13 @@ def main():
     L('info', 'Classification', None, "'The Judiciary' and its courts are listed under State Corporations in the source and kept that way.")
     L('warning', 'Grand Summary', None, "'No. Of Inst.' on the Summary sheet follows no single rule across years (e.g. FY2022-23 equals the number of delivery rows and FY2023-24 mostly does; FY2026-27 state corporations equal the number of collections; FY2024-25 matches neither rows nor distinct organisations). The database reports distinct organisations and deliveries separately.", 'Summary of Devices Collected ')
     L('info', 'Naming', None, "Spelling variants (e.g. 'KENGEN OLKARIA', 'KenGen Olkaria') are merged into one organisation; branches/sites are kept in collections.site. National AIDS Control Council and National Syndemic Diseases Control Council are treated as one organisation (renamed). 'Tana River Works Develpoment Agency' is treated as Tana Water Works Development Agency.")
+    L('info', 'Devices', '2026-27', "Kenya Wildlife Service's 16 Dec 2026 delivery brought 22 device headers not seen before. Five new types were added: "
+      "Mobile Phone and Two-Way Radio (Telecom), Solar Panel / Controller (Power), POS / Card Terminal (PDQ machines, card readers, validators; Office Equipment), "
+      "and Assorted Printers / Scanners / Copiers (one mixed count of 154 that cannot be split, so it is not added to Printer). Judgement calls: 'ROUTERS/SWITCHES' (87) "
+      "is one count and goes to Network Switch / Hub, as 'SERVERS/SWITCHES' did; radio-call and PDQ chargers, radio power supplies, DC-AC inverters and power meters go to "
+      "Power Supply / Regulator; receipt printers and the electronic cash register go to ETR / Thermal Printer; satellite terminals go to Firewall / Other Network Device; "
+      "electric fence energisers go to Biometric / Security / Sensor. 'WINKINK RADIOS' (27) is unclear and was read as two-way radios: please confirm.",
+      'DEVICE COLLECTION DETAILS FY 26!34')
     L('info', 'Devices', None, f"{len(raw_headers)} different column headers were mapped to {len(types) - 1} standard device types in 13 groups (see device_aliases). Toners/cartridges, batteries, media and cables are flagged is_consumable because bulk items distort unit counts. Telephone sets and IP phones are one type ('Telephone / IP Phone'): the FY2023-24 sheet only has an 'IP PHONE' column, so splitting them would fake a trend break (e.g. the 2,021-unit State Department for Energy delivery in 2023-24 includes 1,911 toner/cartridge units).")
 
     cur.executemany('INSERT INTO data_quality_log(severity,topic,fy_label,detail,source_ref) VALUES (?,?,?,?,?)', log)

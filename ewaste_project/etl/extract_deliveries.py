@@ -1,7 +1,9 @@
 """Extract delivery-level records (org, quantity, date) from the six 'SUMMARY OF ICT EQUIPMENTS DELIVERED' sheets."""
-import re, datetime as dt, openpyxl
+import os, re, datetime as dt, openpyxl
 
-SRC = '/mnt/user-data/uploads/d401eb86-Grand_Summary_of_Devices_Collected_1.xlsx'
+# The source workbook: set EWASTE_SRC, or keep the latest copy next to app.py under this name.
+SRC = os.environ.get('EWASTE_SRC') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                   'Grand Summary of Devices Collected (3).xlsx')
 
 CATS = ['State Department', 'State Corporation', 'Public University', 'TVET', 'County Government', 'Private Sector']
 
