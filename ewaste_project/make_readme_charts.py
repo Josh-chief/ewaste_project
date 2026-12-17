@@ -201,7 +201,7 @@ def chart_seasonality(con):
     style(ax)
     bars = ax.bar(range(12), avg, width=0.62, color=BLUE)
     for b, v in zip(bars, avg):
-        ax.text(b.get_x() + b.get_width() / 2, v + 0.004, "–" if v == 0 else "<1%" if v < 0.005 else f"{v:.0%}", ha="center", va="bottom", fontsize=9, color=TEXT_2)
+        ax.text(b.get_x() + b.get_width() / 2, v + 0.004, "0%" if v == 0 else "<1%" if v < 0.005 else f"{v:.0%}", ha="center", va="bottom", fontsize=9, color=TEXT_2)
     ax.set_xticks(range(12), FISCAL_MONTHS)
     ax.set_ylim(0, avg.max() * 1.18)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0%}"))

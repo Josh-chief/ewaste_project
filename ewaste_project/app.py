@@ -433,7 +433,7 @@ def latest_deliveries(n=6):
               WHERE delivery_date IS NOT NULL ORDER BY delivery_date DESC, delivery_id DESC LIMIT {int(n)}""")
     if t.empty:
         return
-    t["organization"] = t.organization + t.site.map(lambda s: f" — {s}" if isinstance(s, str) and s else "")
+    t["organization"] = t.organization + t.site.map(lambda s: f" ({s})" if isinstance(s, str) and s else "")
     t["fiscal_year"] = "FY" + t.fiscal_year
     with card("latest"):
         html_block('<p class="ew-title">Latest deliveries</p>')
@@ -538,12 +538,12 @@ def outlook(d, dated_fys, ytd, row, cur, last):
                                error_y=dict(type="data", symmetric=False, array=(hi - mean).values, arrayminus=(mean - lo).values,
                                             color=MUTED, thickness=1.5, width=4),
                                customdata=list(zip(lo.values, hi.values)),
-                               hovertemplate="%{x}: %{y:.1f}% on average (%{customdata[0]:.0f}–%{customdata[1]:.0f}%)<extra></extra>"))
+                               hovertemplate="%{x}: %{y:.1f}% on average (%{customdata[0]:.0f} to %{customdata[1]:.0f}%)<extra></extra>"))
         style(fig, 320, legend=False, bargap=0.35)
         fig.update_yaxes(ticksuffix="%", tickformat=".0f")
         st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         q4 = sh[[10, 11, 12]].sum(axis=1)
-        html_block(f'<div class="ew-story">April to June brought {q4.min():.0f}–{q4.max():.0f}% of each year\'s devices, '
+        html_block(f'<div class="ew-story">April to June brought {q4.min():.0f} to {q4.max():.0f}% of each year\'s devices, '
                    f'and June alone up to {sh[12].max():.0f}%: plan collection and storage capacity for the year end.</div>')
         with st.expander("Show table"):
             st.dataframe(sh.round(1).set_axis(MON, axis=1).rename(index=lambda f: "FY" + f).reset_index()
@@ -588,7 +588,7 @@ def base():
     return SimpleNamespace(
         summ=summ, d=d, last=last, start=start, cur=cur, dated_fys=dated_fys, ytd=ytd,
         prev=dated_fys[dated_fys.index(cur) - 1] if cur in dated_fys and dated_fys.index(cur) > 0 else None,
-        cut_label=f"1 Jul – {day_mon(last)}", cats=cats, cmap=cmap, g=g, row=summ.set_index("fiscal_year"),
+        cut_label=f"1 Jul to {day_mon(last)}", cats=cats, cmap=cmap, g=g, row=summ.set_index("fiscal_year"),
         first=first, latest=latest, full=full,
         L=full[-1] if full else latest,                    # last full year (or the only year there is)
         total=int(summ.devices_delivered.sum()))
@@ -616,7 +616,7 @@ def page_overview():
         split = ""
         if it.n and it.c:
             split = (f'<div class="ew-split"><b>About {int(it.n - it.c):,} core devices</b> and {int(it.c):,} consumables '
-                     f'(toner, batteries, cables, media) — {100 * it.c / it.n:.0f}% of items, from the device breakdowns</div>')
+                     f'(toner, batteries, cables, media). Consumables are {100 * it.c / it.n:.0f}% of the items in the device breakdowns.</div>')
         a.markdown(f'<div class="ew-label">Devices collected, all years</div><div class="ew-hero">{total:,}</div>'
                    f'<div class="ew-sub">{len(summ)} fiscal years, {span}{upto} · {int(summ.deliveries.sum()):,} deliveries</div>{split}',
                    unsafe_allow_html=True)
@@ -741,7 +741,7 @@ def page_charts():
         fig.update_yaxes(range=[0, l.units.max() * 1.15])
         done = [f for f in dated_fys if row.loc[f, "is_complete"]]
         shares = [100 * ytd[f] / row.loc[f, "devices_delivered"] for f in done]
-        note = (f" Only {min(shares):.0f}–{max(shares):.0f}% of a full year had usually arrived by {day_mon(last)}, "
+        note = (f" Only {min(shares):.0f} to {max(shares):.0f}% of a full year had usually arrived by {day_mon(last)}, "
                 "so early-year comparisons swing a lot." if shares else "")
         undated = [f for f in summ.fiscal_year if f not in dated_fys]
         note = (f"FY{', FY'.join(undated)} has no delivery dates, so it can't be compared within the year." if undated else "") + note
@@ -867,7 +867,7 @@ def show_collection(cid):
     if c.empty:
         st.warning(f"No collection {cid}."); return
     c = c.iloc[0]
-    st.markdown(f"#### Collection {c.collection_id} · FY{c.fy}\n**{c.org}**" + (f" — {c.site}" if c.site else "") +
+    st.markdown(f"#### Collection {c.collection_id} · FY{c.fy}\n**{c.org}**" + (f" ({c.site})" if c.site else "") +
                 f"  \n{c.category} · {int(c.delivered_qty):,} devices delivered · source `{c.source_ref}`" +
                 (f"  \nNote: {c.notes}" if c.notes else ""))
     a, b = st.columns(2)
@@ -1010,7 +1010,7 @@ def page_checks():
 
 def page_export():
     st.title("Export")
-    st.markdown("**Excel workbook** — deliveries, device items and all summaries (for Excel or Power BI).")
+    st.markdown("**Excel workbook:** deliveries, device items and all summaries (for Excel or Power BI).")
     if st.button("Prepare Excel export"):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "ewaste_export.xlsx")
@@ -1022,7 +1022,7 @@ def page_export():
     if "export" in st.session_state:
         st.download_button("Download ewaste_export.xlsx", st.session_state["export"], f"ewaste_export_{dt.date.today()}.xlsx")
     st.divider()
-    st.markdown("**Database file** — a complete copy of the data as a SQLite file (`ewaste.db`), "
+    st.markdown("**Database file:** a complete copy of the data as a SQLite file (`ewaste.db`), "
                 "made fresh from the live database. Open it with DB Browser for SQLite, Python or Power BI.")
     st.download_button("Download ewaste.db", _snapshot(_version()), f"ewaste_{dt.date.today()}.db")
     b = sorted(glob.glob(os.path.join(BACKUP_DIR, "ewaste_*.db")))

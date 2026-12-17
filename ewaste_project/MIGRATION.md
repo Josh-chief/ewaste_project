@@ -12,7 +12,7 @@ All commands are for **PowerShell**, run from the `ewaste_project` folder.
 | How code reaches it | `sqlite3` in `app.py` and `ewaste.py` | Everything goes through **`db.py`** (SQLAlchemy). SQL uses named parameters (`:name`). |
 | **Download ewaste.db** (Export page) | copied the file | builds a fresh SQLite file from the live data. It has the same tables, views and triggers as before, and opens in the same tools. |
 | **Automatic backups** | copied the file into `backups\` | saves the same kind of SQLite snapshot into `backups\` (`ewaste_<date>_<time>_<reason>.db`). The rules are unchanged: at most once an hour, always before an import or delete, and the newest 60 are kept. The backup counter still counts them. |
-| Rollback | – | `USE_SQLITE=1` switches everything back to `ewaste.db`. |
+| Rollback | Not available | `USE_SQLITE=1` switches everything back to `ewaste.db`. |
 
 ### The Postgres database
 

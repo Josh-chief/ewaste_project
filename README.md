@@ -49,7 +49,7 @@ Figures are from the database as of the last recorded delivery (16 Dec 2026). FY
 
 | | |
 | --- | --- |
-| **Time coverage** | FY2022-23 to FY2026-27 (Kenyan fiscal year, 1 July – 30 June). Dated deliveries run from 28 Jul 2023 to 16 Dec 2026. |
+| **Time coverage** | FY2022-23 to FY2026-27 (Kenyan fiscal year, 1 July to 30 June). Dated deliveries run from 28 Jul 2023 to 16 Dec 2026. |
 | **Granularity** | One row per dated delivery. The device-type breakdown is recorded per *collection* (one organisation's consignment in one fiscal year), not per delivery. |
 | **Coverage** | 135 organisations in 6 categories: State Corporation, State Department, Public University, TVET, County Government, Private Sector. The source records no county or region. |
 | **Size** | 5 fiscal years · 256 collections · 274 deliveries · 2,155 device-item rows · 62 device types in 13 groups |
@@ -73,10 +73,10 @@ The two analysis views most queries need. Both exist in Postgres and SQLite.
 | --- | --- | --- | --- |
 | `delivery_id` | integer | Primary key of the delivery | `269` |
 | `collection_id` | integer | The collection (organisation × fiscal year) it belongs to | `251` |
-| `fiscal_year` | text | Kenyan fiscal year, July–June | `2026-27` |
+| `fiscal_year` | text | Kenyan fiscal year, July to June | `2026-27` |
 | `delivery_date` | date | Cleaned delivery date; `NULL` for all of FY2022-23 | `2026-11-23` |
 | `month` | text | `YYYY-MM` of the delivery date | `2026-11` |
-| `fiscal_quarter` | text | Q1 = Jul–Sep … Q4 = Apr–Jun | `Q2` |
+| `fiscal_quarter` | text | Q1 = Jul to Sep … Q4 = Apr to Jun | `Q2` |
 | `category` | text | Organisation type as recorded in that year's sheet | `State Corporation` |
 | `organization` | text | Canonical organisation name | `ICT Authority` |
 | `site` | text | Branch or site implied by the source spelling, if any | `NULL` |
@@ -347,7 +347,7 @@ Drawn from the database by [`make_readme_charts.py`](ewaste_project/make_readme_
 *State Corporations went from 31% to 83% of each year's devices between FY2022-23 and FY2025-26.*
 
 ![Organisations delivering each year: new, returning, lapsed](docs/images/org_churn.png)
-*The number of organisations delivering rose from 38 to 67 in three years, but each year 23–33 organisations that delivered the year before did not return.*
+*The number of organisations delivering rose from 38 to 67 in three years, but each year 23 to 33 organisations that delivered the year before did not return.*
 
 ![Top device types](docs/images/top_devices.png)
 *Desktop / CPU (6,874), UPS (6,507) and monitors (5,899) are the most-collected device types.*

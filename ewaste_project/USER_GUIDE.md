@@ -43,7 +43,7 @@ Other people on the same network use the **Network URL** printed in that window 
 
 The site works on phones and tablets as well as computers, in light or dark mode (it follows each viewer's device setting).
 
-**After changing `app.py`, restart the website** (close the window and start it again). It doesn't watch its own files for changes, because doing so made every visitor's first page load 2–3 seconds slower. Changes to the *data* never need a restart.
+**After changing `app.py`, restart the website** (close the window and start it again). It doesn't watch its own files for changes, because doing so made every visitor's first page load 2 to 3 seconds slower. Changes to the *data* never need a restart.
 
 ### Who can use it
 
