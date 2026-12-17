@@ -11,7 +11,7 @@
 
 | What | Why | Result |
 | --- | --- | --- |
-| Turns a 16-sheet Excel workbook of e-waste collections into a relational database, a website and a notebook. | Inconsistent names, mixed date formats and two disagreeing totals made the workbook hard to analyse or trust. | One source of truth: 274 dated deliveries, 62 device types in 13 groups, every cleaning decision logged, and totals reconciled to the printed summary. |
+| Turns a 16-sheet Excel workbook of e-waste collections into a relational database, a website and a notebook. | Inconsistent names, mixed date formats and two disagreeing totals made the workbook hard to analyse. | One source of truth: 274 dated deliveries, 62 device types in 13 groups, every cleaning decision logged and totals reconciled to the printed summary. |
 
 ---
 
