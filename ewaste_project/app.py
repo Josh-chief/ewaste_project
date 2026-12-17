@@ -116,6 +116,16 @@ def flash(ok, out):
 
 # ------------------------------------------------------------------ chart helpers
 APP_CSS = """<style>
+/* ---------- no sideways movement. Streamlit scrolls the main panel (stMain), which may also scroll
+   sideways: one element wider than a phone then lets the whole page be dragged left and right while the
+   header stays put. Keep vertical scrolling; clip the horizontal axis, and let every block shrink. */
+html, body {-webkit-text-size-adjust: 100%; text-size-adjust: 100%;}
+[data-testid="stMain"] {overflow-x: hidden; overscroll-behavior-x: none;}
+[data-testid="stMainBlockContainer"], [data-testid="stVerticalBlock"], [data-testid="stElementContainer"],
+[data-testid="stMarkdownContainer"], [data-testid="stMarkdown"] {min-width: 0; max-width: 100%;}
+[data-testid="stMarkdownContainer"] {overflow-wrap: break-word;}
+/* code blocks (integrity checks, import check) wrap instead of scrolling sideways */
+[data-testid="stCode"] pre, [data-testid="stCode"] code {white-space: pre-wrap !important; overflow-wrap: anywhere;}
 /* ---------- readable type. Streamlit sizes everything in rem, so the root size scales the whole app;
    the rules after it lift the bits Streamlit draws smaller than body text. */
 html {font-size: 18px !important;}
@@ -175,11 +185,13 @@ div[class*="st-key-card_"] {background: rgba(128,128,128,.07); border: 1px solid
   margin-bottom: .35rem;}
 h1.ew-h1 {font-size: clamp(1.9rem, 3.6vw, 2.75rem); font-weight: 700; line-height: 1.15; letter-spacing: -.02em;
   margin: 0; padding: 0;}
-h1.ew-h1 span {color: #00a888; white-space: nowrap;}
+h1.ew-h1 .ew-accent {color: #00a888;}
+h1.ew-h1, .ew-lede {overflow-wrap: anywhere;}
 .ew-lede {font-size: 1.05rem; opacity: .78; margin: .5rem 0 0;}
 .ew-title {font-size: 1.2rem; font-weight: 650; margin: 0 0 4px;}
 .ew-tiles {display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin: 2px 0 6px;}
-.ew-tile {background: rgba(128,128,128,.07); border: 1px solid rgba(128,128,128,.22); border-radius: 12px; padding: 16px 18px;}
+.ew-tile {background: rgba(128,128,128,.07); border: 1px solid rgba(128,128,128,.22); border-radius: 12px; padding: 16px 18px;
+  min-width: 0; overflow-wrap: anywhere;}
 .ew-value {font-size: 2rem; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; margin: 4px 0 6px;}
 .ew-legend {display: grid; grid-template-columns: 12px 1fr auto; gap: 7px 10px; align-items: center; font-size: .95rem;}
 .ew-sw {width: 12px; height: 12px; border-radius: 2px;}
@@ -206,9 +218,17 @@ h1.ew-h1 span {color: #00a888; white-space: nowrap;}
 .ew-notes-h span {font-family: "Material Symbols Rounded"; font-size: 1.3rem; color: #d28e05; font-weight: 400;}
 .ew-notes {margin: 0 0 4px 1.1rem; padding: 0; font-size: .95rem; line-height: 1.55;}
 .ew-notes li {margin: 2px 0;}
-/* the monthly grid needs ~640px to show every number; narrower screens scroll it sideways */
-.st-key-card_month [data-testid="stPlotlyChart"] {overflow-x: auto; -webkit-overflow-scrolling: touch;}
-.st-key-card_month [data-testid="stPlotlyChart"] > div {min-width: 640px;}
+/* the monthly grid: months across on wider screens, months down on phones (see page_charts) */
+.st-key-month_tall {display: none;}
+/* latest deliveries (HTML list) */
+[data-testid="stMarkdownContainer"] ul.ew-list {list-style: none; margin: 4px 0 8px; padding: 0;}
+[data-testid="stMarkdownContainer"] ul.ew-list li {margin: 0; padding-left: 0;}
+.ew-list li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; align-items: baseline;
+  padding: 10px 0; border-bottom: 1px solid rgba(128,128,128,.14);}
+.ew-list li:last-child {border-bottom: 0;}
+.ew-list .who {font-weight: 600; overflow-wrap: anywhere;}
+.ew-list .qty {font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap;}
+.ew-list .meta {grid-column: 1 / -1; font-size: .85rem; opacity: .72;}
 
 /* ---------- columns stack by the room they have, not by screen width. Streamlit only stacks columns
    below a 640px screen, so on tablets, small laptops or beside an open sidebar, nested columns get
@@ -235,9 +255,12 @@ div[class*="st-key-pair_"] [data-testid="stPlotlyChart"] {max-width: 340px; marg
   h1 {font-size: 1.8rem !important; padding-bottom: .25rem !important;}
   div[class*="st-key-card_"] {padding: 14px 12px 8px; border-radius: 10px;}
   .ew-hero {font-size: 3.1rem;}
-  .ew-tiles {grid-template-columns: 1fr 1fr; gap: 8px;}
+  .ew-tiles {grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; grid-auto-flow: row dense;}
   .ew-tile {padding: 12px 12px 14px; border-radius: 10px;}
-  .ew-tile:last-child:nth-child(odd) {grid-column: 1 / -1;}
+  .ew-tile.wide {grid-column: 1 / -1;}
+  .st-key-month_wide {display: none;}
+  .st-key-month_tall {display: block;}
+  [data-testid="stMainBlockContainer"] {padding-left: .75rem !important; padding-right: .75rem !important;}
   .ew-value {font-size: 1.6rem;}
   .ew-label, .ew-sub {font-size: .9rem;}
   [data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] {min-height: 2.9rem;}
@@ -433,14 +456,15 @@ def latest_deliveries(n=6):
               WHERE delivery_date IS NOT NULL ORDER BY delivery_date DESC, delivery_id DESC LIMIT {int(n)}""")
     if t.empty:
         return
-    t["organization"] = t.organization + t.site.map(lambda s: f" ({s})" if isinstance(s, str) and s else "")
-    t["fiscal_year"] = "FY" + t.fiscal_year
+    rows = ""
+    for r in t.itertuples():
+        who = r.organization + (f" ({r.site})" if isinstance(r.site, str) and r.site else "")
+        when = pd.Timestamp(r.delivery_date)
+        rows += (f'<li><span class="who">{html.escape(who)}</span><span class="qty">{int(r.quantity):,}</span>'
+                 f'<span class="meta">{when.day} {when:%b %Y} · {html.escape(r.category)} · FY{r.fiscal_year}</span></li>')
     with card("latest"):
-        html_block('<p class="ew-title">Latest deliveries</p>')
-        st.dataframe(t.drop(columns="site"), hide_index=True, width="stretch",
-                     column_config={"delivery_date": "Date", "organization": "Organisation", "category": "Type",
-                                    "quantity": st.column_config.NumberColumn("Devices", format="localized"),
-                                    "fiscal_year": "Fiscal year"})
+        html_block('<p class="ew-title">Latest deliveries</p><div class="ew-sub">Organisation and devices delivered, newest first</div>'
+                   f'<ul class="ew-list">{rows}</ul>')
         st.page_link(PAGES["View"][2], label="All deliveries", icon=":material/arrow_forward:")
 
 
@@ -514,9 +538,18 @@ def org_flow(summ, last, row):
         t = gone.rename(columns={"organization": "Organisation", "category": "Type", "q": f"Devices FY{a}",
                                  "last": "Last delivery"})[["Organisation", f"Devices FY{a}", "Last delivery", "Type"]]
         t["Last delivery"] = t["Last delivery"].fillna("")
-        st.dataframe(t, hide_index=True, width="stretch", height=330,
-                     column_config={"Organisation": st.column_config.TextColumn(width="medium"),
-                                    f"Devices FY{a}": st.column_config.NumberColumn("Devices", format="localized", width="small")})
+        # the ten largest as a list that wraps on any screen; the full list in a table below
+        rows = ""
+        for r in t.head(10).itertuples(index=False):
+            last_ = pd.Timestamp(r[2]) if r[2] else None
+            rows += (f'<li><span class="who">{html.escape(r[0])}</span><span class="qty">{int(r[1]):,}</span>'
+                     f'<span class="meta">{html.escape(r[3])}' + (f" · last delivery {last_.day} {last_:%b %Y}" if last_ is not None else "")
+                     + "</span></li>")
+        html_block(f'<ul class="ew-list">{rows}</ul>')
+        with st.expander(f"All {len(t)} organisations" if len(t) > 10 else "Show table"):
+            st.dataframe(t, hide_index=True, width="stretch", height=min(36 * len(t) + 40, 400),
+                         column_config={"Organisation": st.column_config.TextColumn(width="medium"),
+                                        f"Devices FY{a}": st.column_config.NumberColumn("Devices", format="localized", width="small")})
         st.download_button("Download list (CSV)", t.to_csv(index=False).encode("utf-8"), f"follow_up_FY{b}.csv", "text/csv")
 
 
@@ -541,6 +574,7 @@ def outlook(d, dated_fys, ytd, row, cur, last):
                                hovertemplate="%{x}: %{y:.1f}% on average (%{customdata[0]:.0f} to %{customdata[1]:.0f}%)<extra></extra>"))
         style(fig, 320, legend=False, bargap=0.35)
         fig.update_yaxes(ticksuffix="%", tickformat=".0f")
+        fig.update_xaxes(tickangle=0, tickfont=dict(size=CHART_FONT - 3))
         st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         q4 = sh[[10, 11, 12]].sum(axis=1)
         html_block(f'<div class="ew-story">April to June brought {q4.min():.0f} to {q4.max():.0f}% of each year\'s devices, '
@@ -602,7 +636,7 @@ def page_overview():
 
     n_orgs = int(Q("SELECT COUNT(DISTINCT organization) FROM v_deliveries").iloc[0, 0])
     html_block('<div class="ew-head"><div class="ew-kicker">Overview</div>'
-               '<h1 class="ew-h1">E-waste collections at <span>ICT Authority</span></h1>'
+               '<h1 class="ew-h1">E-waste collections at <span class="ew-accent">ICT Authority</span></h1>'
                f'<p class="ew-lede">Devices delivered by {n_orgs:,} organisations since FY{summ.fiscal_year.iloc[0]} · '
                f'last delivery {last.day} {last:%b %Y}</p></div>')
 
@@ -655,9 +689,15 @@ def page_overview():
     who = (f"{int(ld.quantity.sum()):,} devices from {ld.organization.iloc[0]}" if len(ld) == 1
            else f"{len(ld)} deliveries, {int(ld.quantity.sum()):,} devices")
     tiles.append(("Last delivery", day_mon(last), f"{last.year} · {who}"))
+    # on a phone the tiles sit two to a row; one with a long explanation takes a whole row, and if that leaves
+    # the half-width tiles an odd number, the last of them takes a whole row too, so no row has a gap
+    wide = [len(s) > 70 for _, _, s in tiles]
+    halves = [i for i, w in enumerate(wide) if not w]
+    if len(halves) % 2:
+        wide[halves[-1]] = True
     html_block('<div class="ew-tiles">' + "".join(
-        f'<div class="ew-tile"><div class="ew-label">{t}</div><div class="ew-value">{v}</div>'
-        f'<div class="ew-sub">{html.escape(s)}</div></div>' for t, v, s in tiles) + "</div>")
+        f'<div class="ew-tile{" wide" if w else ""}"><div class="ew-label">{t}</div><div class="ew-value">{v}</div>'
+        f'<div class="ew-sub">{html.escape(s)}</div></div>' for (t, v, s), w in zip(tiles, wide)) + "</div>")
 
     data_notes()
     year_table(summ, last)
@@ -720,7 +760,7 @@ def page_charts():
                     story += f" {plural(t[1])} went from {sh.loc[t[1], first]:.1f}% to {sh.loc[t[1], L]:.1f}% over the same years."
                 html_block(f'<div class="ew-story">{html.escape(story)}</div>')
             html_block('<div class="ew-sub">Use <b>Share of year</b> to compare the mix without the effect of volume. '
-                       "Hover a column for each type's devices and share.</div>")
+                       "Tap or hover a column for each type's devices and share.</div>")
         with st.expander("Show table"):
             t = g.pivot_table(index="category", columns="fiscal_year", values="devices_delivered", fill_value=0)
             st.dataframe(t.reindex([c for c in cats if c in t.index]).rename(columns=lambda f: "FY" + f).reset_index(),
@@ -759,7 +799,9 @@ def page_charts():
         fig = px.line(p, x="day", y="cum", color="fy", line_shape="hv", custom_data=["date"],
                       color_discrete_sequence=SERIES)
         fig.update_traces(line_width=2, hovertemplate="%{customdata[0]|%d %b %Y}<br>%{y:,} devices so far<extra>%{fullData.name}</extra>")
-        fig.update_xaxes(tickvals=[0, 31, 62, 92, 123, 153, 184, 215, 243, 274, 304, 335], ticktext=MON, range=[0, 365])
+        fig.update_xaxes(tickvals=[0, 31, 62, 92, 123, 153, 184, 215, 243, 274, 304, 335],
+                         ticktext=[m if i % 2 == 0 else "" for i, m in enumerate(MON)], range=[0, 365],
+                         ticks="outside", ticklen=4, tickcolor=GRID, tickangle=0)
         fig.update_layout(hovermode="x unified")
         if cur in start and not row.loc[cur, "is_complete"]:
             fig.add_vline(x=(last - start[cur]).days, line_dash="dot", line_color=MUTED, line_width=1.5,
@@ -785,16 +827,31 @@ def page_charts():
     vals = hm.values[~pd.isna(hm.values)]
     cap = float(max(pd.Series(vals).quantile(0.9), 1)) if len(vals) else 1.0
     capped = bool(len(vals) and vals.max() > cap)
-    fig = go.Heatmap(z=hm.values, x=MON, y=["FY" + f for f in hm.index], colorscale=BLUES, xgap=2, ygap=2,
-                     zmin=0, zmax=cap, textfont=dict(size=CHART_FONT - 1),
-                     texttemplate="%{z:,.0f}", hovertemplate="%{y} %{x}: %{z:,.0f} devices<extra></extra>",
-                     colorbar=dict(thickness=10, tickformat=",", ticksuffix=""))
-    fig = go.Figure(fig)
-    style(fig, 280, legend=False).update_xaxes(linecolor=SURFACE).update_yaxes(gridcolor=SURFACE)
-    chart("Devices per month", fig, hm.set_axis(MON, axis=1).reset_index(),
-          caption="Blank cells are months that haven't happened yet; 0 means a month with no deliveries."
-                  + (f" Colours top out at {cap:,.0f} so a few very large months don't drown out the rest; every month "
-                     f"at or above {cap:,.0f} gets the strongest shade." if capped else ""), key="month")
+    common = dict(colorscale=BLUES, xgap=2, ygap=2, zmin=0, zmax=cap, texttemplate="%{z:,.0f}")
+    # wider screens: one row per year, months across
+    wide = go.Figure(go.Heatmap(z=hm.values, x=MON, y=["FY" + f for f in hm.index], textfont=dict(size=CHART_FONT - 1),
+                                hovertemplate="%{y} %{x}: %{z:,.0f} devices<extra></extra>",
+                                colorbar=dict(thickness=10, tickformat=","), **common))
+    style(wide, 280, legend=False).update_xaxes(linecolor=SURFACE).update_yaxes(gridcolor=SURFACE)
+    # phones: one column per year, months down, so every number has room without scrolling sideways
+    tz = hm.iloc[::-1]
+    tall = go.Figure(go.Heatmap(z=tz.values.T, x=[short_fy(f) for f in tz.index], y=MON, textfont=dict(size=CHART_FONT - 2),
+                                hovertemplate="%{x} %{y}: %{z:,.0f} devices<extra></extra>",
+                                colorbar=dict(orientation="h", thickness=8, len=1, y=-0.06, yanchor="top", tickformat=",", nticks=4),
+                                **common))
+    style(tall, 40 * 12 + 90, legend=False).update_xaxes(linecolor=SURFACE, side="top", tickangle=0)
+    tall.update_yaxes(gridcolor=SURFACE, autorange="reversed")
+    with card("month"):
+        html_block('<p class="ew-title">Devices per month</p>')
+        st.caption("Blank cells are months that haven't happened yet; 0 means a month with no deliveries."
+                   + (f" Colours top out at {cap:,.0f} so a few very large months don't drown out the rest; every month "
+                      f"at or above {cap:,.0f} gets the strongest shade." if capped else ""))
+        with st.container(key="month_wide"):
+            st.plotly_chart(wide, width="stretch", config=PLOT_CONFIG, key="month_wide_chart")
+        with st.container(key="month_tall"):
+            st.plotly_chart(tall, width="stretch", config=PLOT_CONFIG, key="month_tall_chart")
+        with st.expander("Show table"):
+            st.dataframe(hm.set_axis(MON, axis=1).reset_index(), hide_index=True, width="stretch")
 
     # ---- device mix and organisations
     c1, c2 = side_by_side(2, "mix")
@@ -802,7 +859,8 @@ def page_charts():
         html_block('<p class="ew-title">What was collected</p>')
         a, b = st.columns([2, 3])
         fy_sel = a.selectbox("Fiscal year", ["All years"] + list(summ.fiscal_year[::-1]), key="mix_fy")
-        core = b.toggle("Exclude consumables (toner, batteries, cables, media)", value=True)
+        core = b.toggle("Exclude consumables", value=True,
+                        help="Consumables are toner and cartridges, batteries, cables and storage media.")
         w, params = ["1=1"], {}
         if fy_sel != "All years":
             w.append("fiscal_year = :fy"); params["fy"] = fy_sel
@@ -855,7 +913,7 @@ def page_charts():
         st.plotly_chart(fig, width="stretch", config=PLOT_CONFIG)
         if len(o):
             st.caption(f"These 15 gave {100 * o.devices.sum() / int(Q(f'SELECT SUM(quantity) FROM v_deliveries {w}', **wp).iloc[0, 0]):.0f}% "
-                       f"of devices{'' if not w else ' in FY' + fy_o}. Hover a bar for deliveries and years active.")
+                       f"of devices{'' if not w else ' in FY' + fy_o}. Tap or hover a bar for deliveries and years active.")
         with st.expander("Show table"):
             st.dataframe(o.drop(columns="label"), hide_index=True, width="stretch")
 
@@ -903,9 +961,9 @@ def page_deliveries():
         w.append("(lower(organization) LIKE :org OR lower(COALESCE(site, '')) LIKE :org)"); p["org"] = f"%{org.lower()}%"
     if len(dates) == 2:
         w.append("delivery_date BETWEEN :d0 AND :d1"); p.update(d0=dates[0], d1=dates[1])
-    df = Q(f"""SELECT delivery_id, collection_id, fiscal_year, delivery_date, category, organization, site, quantity, date_as_recorded, date_note
+    df = Q(f"""SELECT delivery_date, quantity, organization, site, category, fiscal_year, date_as_recorded, date_note, delivery_id, collection_id
                FROM v_deliveries WHERE {' AND '.join(w)} ORDER BY delivery_date IS NULL, delivery_date DESC, delivery_id DESC""", **p)
-    st.caption(f"{len(df):,} deliveries · {int(df.quantity.sum()):,} devices")
+    st.caption(f"{len(df):,} deliver{'y' if len(df) == 1 else 'ies'} · {int(df.quantity.sum()):,} device{'' if df.quantity.sum() == 1 else 's'}")
     for c in ["delivery_date", "site", "date_as_recorded", "date_note"]:
         df[c] = df[c].fillna("")
     C = st.column_config
@@ -913,21 +971,21 @@ def page_deliveries():
                       column_config={"delivery_id": C.NumberColumn("Delivery", format="%d"),
                                      "collection_id": C.NumberColumn("Collection", format="%d"),
                                      "fiscal_year": "Fiscal year", "delivery_date": "Delivery date", "category": "Type",
-                                     "organization": "Organisation", "site": "Site",
-                                     "quantity": C.NumberColumn("Devices", format="localized"),
+                                     "organization": C.TextColumn("Organisation", width="medium"), "site": "Site",
+                                     "quantity": C.NumberColumn("Devices", format="localized", width="small"),
                                      "date_as_recorded": "Date as written on paperwork", "date_note": "Date note"})
     st.download_button("Download as CSV", df.to_csv(index=False).encode("utf-8"), "deliveries.csv", "text/csv")
     sel = ev.selection.rows if ev and ev.selection else []
     if sel:
         show_collection(df.iloc[sel[0]].collection_id)
     else:
-        st.caption("Click a row to see that collection's deliveries and device breakdown.")
+        st.caption("Tap or click a row to see that collection's deliveries and device breakdown.")
 
 
 def page_orgs():
     st.title("Organisations")
     s = st.text_input("Search")
-    df = Q("""SELECT o.name AS organization, cat.name AS usual_category, t.first_fy, t.last_fy, t.years_active, t.devices_delivered
+    df = Q("""SELECT o.name AS organization, t.devices_delivered, cat.name AS usual_category, t.first_fy, t.last_fy, t.years_active
               FROM v_org_totals t JOIN organizations o ON o.name = t.organization
               LEFT JOIN org_categories cat ON cat.category_id = o.default_category_id
               WHERE lower(o.name) LIKE :s ORDER BY t.devices_delivered DESC, o.org_id""", s=f"%{s.lower()}%")
@@ -935,9 +993,10 @@ def page_orgs():
     piv = piv.pivot_table(index="organization", columns="fiscal_year", values="q", fill_value=0)
     piv.columns = ["FY" + c for c in piv.columns]
     df = df.merge(piv, left_on="organization", right_index=True, how="left")
-    st.caption(f"{len(df)} organisations")
+    st.caption(f"{len(df)} organisation{'' if len(df) == 1 else 's'}")
     C = st.column_config
-    cfg = {"organization": "Organisation", "usual_category": "Usual type", "first_fy": "First year", "last_fy": "Latest year",
+    # the name column is capped so the device total stays on screen on a phone; the full name shows on tap
+    cfg = {"organization": C.TextColumn("Organisation", width="medium"), "usual_category": "Usual type", "first_fy": "First year", "last_fy": "Latest year",
            "years_active": C.NumberColumn("Years active", format="%d"),
            "devices_delivered": C.NumberColumn("Devices, all years", format="localized")}
     cfg.update({c: C.NumberColumn(c, format="localized") for c in piv.columns})
