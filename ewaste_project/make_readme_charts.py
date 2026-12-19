@@ -75,7 +75,12 @@ def save(fig, name):
 
 
 def by_category(con):
-    df = read(con, "SELECT fiscal_year, category, devices_delivered FROM v_fy_category")
+    """Devices per year and type on the dashboard's basis: the printed Grand Summary for complete years,
+    the delivery list for the year in progress (same rule as yearly_totals() in app.py)."""
+    df = read(con, """SELECT r.fiscal_year, r.category,
+                             CASE WHEN fy.is_complete = TRUE AND r.grand_summary_qty IS NOT NULL
+                                  THEN r.grand_summary_qty ELSE r.database_qty END AS devices_delivered
+                      FROM v_reconciliation r JOIN fiscal_years fy ON fy.label = r.fiscal_year""")
     df["cat"] = df["category"].where(~df["category"].isin(OTHER), "Other")
     return df.pivot_table(index="fiscal_year", columns="cat", values="devices_delivered", aggfunc="sum",
                           fill_value=0).reindex(columns=CAT_ORDER, fill_value=0).sort_index()

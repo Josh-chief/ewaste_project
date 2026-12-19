@@ -1,6 +1,6 @@
 # E-waste Collections Kenya
 
-**A cleaned, queryable database of 49,591 e-waste devices that 135 public organisations delivered to ICT Authority, FY2022-23 to FY2026-27, with a Streamlit dashboard and an analysis notebook.**
+**A cleaned, queryable database of 49,553 e-waste devices that 135 public organisations delivered to ICT Authority, FY2022-23 to FY2026-27, with a Streamlit dashboard and an analysis notebook.**
 
 ![Python](https://img.shields.io/badge/python-3.13-blue)
 ![Database](https://img.shields.io/badge/database-Supabase%20Postgres%20%7C%20SQLite-3ecf8e)
@@ -34,14 +34,14 @@ For day-to-day use of the website and the command line, see the **[User guide](e
 
 Figures are from the database as of the last recorded delivery (18 Dec 2026). FY2026-27 is still in progress.
 
-- **49,591 devices from 135 organisations** in 276 deliveries over five fiscal years.
-- **FY2024-25 was the peak year: 14,098 devices**, up 59% on FY2023-24 (8,848). FY2025-26 fell 25% to 10,527.
+- **49,553 devices from 135 organisations** in 276 deliveries over five fiscal years.
+- **FY2024-25 was the peak year: 14,096 devices**, up 60% on FY2023-24 (8,812). FY2025-26 fell 25% to 10,527.
 - **The number of organisations delivering rose from 38 to 67** between FY2022-23 and FY2025-26, even as total volume fell from its peak.
-- **State Corporations supply 62% of all devices** (30,853). Their share of each year's total grew from 31% in FY2022-23 to 83% in FY2025-26.
-- **Computers are the largest device group** (9,318 of the 40,614 non-consumable items). The top types are Desktop / CPU (6,971), UPS (6,510) and Monitor (6,079). Consumables such as toner and batteries add another 9,023 items.
+- **State Corporations supply 62% of all devices** (30,885). Their share of each year's total grew from 31% in FY2022-23 to 83% in FY2025-26.
+- **Computers are the largest device group** (9,318 of the 40,614 non-consumable items). The top types are Desktop / CPU (6,971), UPS (6,510) and Monitor (6,079). About 82% of items are core devices and 18% are consumables such as toner and batteries (9,023), based on the device breakdowns.
 
 ![Devices collected per fiscal year, by organisation type](docs/images/devices_by_fy.png)
-*Collections peaked at 14,098 devices in FY2024-25, driven by State Corporations, whose share rose from 31% to 83% of each year's total.*
+*Collections peaked at 14,096 devices in FY2024-25, driven by State Corporations, whose share rose from 31% to 83% of each year's total.*
 
 ## Data
 
@@ -101,7 +101,7 @@ The two analysis views most queries need. Both exist in Postgres and SQLite.
 
 ### Known limitations
 
-- **Two totals disagree.** The dated delivery list sums to **49,591**; the printed Grand Summary sums to **49,553**. The +38 difference is in FY2023-24 (+36) and FY2024-25 (+2). The database, and the figures in this README, follow the delivery list. The dashboard's yearly and all-years totals follow the printed Grand Summary for completed years.
+- **Two totals disagree.** The dated delivery list sums to **49,591**; the printed Grand Summary sums to **49,553**. The +38 difference is in FY2023-24 (+36) and FY2024-25 (+2). The database stores the delivery list. The yearly, organisation-type and all-years totals on the dashboard and in this README follow the printed Grand Summary for completed years, and the delivery list for the year in progress.
 - **FY2022-23 has no delivery dates**, so monthly and within-year analysis starts in FY2023-24.
 - **Breakdowns don't always match deliveries.** In 16 of 258 collections, the device-type counts don't add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana −49). Both figures are kept, so itemised totals (49,637) differ slightly from delivered totals.
 - **No geography.** The workbook records organisations, not counties, so there is no regional breakdown.
@@ -342,7 +342,7 @@ New organisation or device spellings can be taught with `python ewaste.py alias 
 Drawn from the database by [`make_readme_charts.py`](ewaste_project/make_readme_charts.py).
 
 ![Devices per fiscal year by organisation type](docs/images/devices_by_fy.png)
-*Volume peaked at 14,098 devices in FY2024-25 (+59% on the year before), then fell 25% in FY2025-26.*
+*Volume peaked at 14,096 devices in FY2024-25 (+60% on the year before), then fell 25% in FY2025-26.*
 
 ![Organisation-type share of each year](docs/images/category_share.png)
 *State Corporations went from 31% to 83% of each year's devices between FY2022-23 and FY2025-26.*
