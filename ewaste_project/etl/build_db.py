@@ -174,8 +174,8 @@ def main():
     # stray cells
     for i in bd_issues:
         L('info', 'Stray cell', '2026-27', f"Value {i['value']} sits under an unlabeled column ({i['col']}) in the totals area of '{i['sheet']}'; ignored.", f"{i['sheet']}!{i['row']}")
-    if gs_extra['stray_P14']:
-        p12 = sum((r[2] or 0) for r in gs_rows if r[0] == '2026-27')
+    p12 = sum((r[2] or 0) for r in gs_rows if r[0] == '2026-27')
+    if gs_extra['stray_P14'] and (gs_extra['stray_P13'] or int(gs_extra['stray_P14']) != p12):   # P14 = P12 is just the total repeated
         p13, p14 = gs_extra['stray_P13'], int(gs_extra['stray_P14'])
         msg = f"Loose numbers sit under the FY2026-27 total ({p12:,}, cell P12) on the Summary sheet: "
         if isinstance(p13, (int, float)) and p12 + int(p13) == p14:
@@ -235,6 +235,8 @@ def main():
       "Power Supply / Regulator; receipt printers and the electronic cash register go to ETR / Thermal Printer; satellite terminals go to Firewall / Other Network Device; "
       "electric fence energisers go to Biometric / Security / Sensor. 'WINKINK RADIOS' (27) is unclear and was read as two-way radios: please confirm.",
       'DEVICE COLLECTION DETAILS FY 26!34')
+    L('info', 'Devices', '2026-27', "The 19 Dec 2026 workbook added two device headers: 'IMAC' (2 units, KEMRI) goes to Desktop / CPU because an iMac is an all-in-one desktop, "
+      "and 'EXTERNAL HARD DISK' (1 unit, KEMRI) goes to Hard Disk / Storage.", 'DEVICE COLLECTION DETAILS FY 26!35')
     L('info', 'Devices', None, f"{len(raw_headers)} different column headers were mapped to {len(types) - 1} standard device types in 13 groups (see device_aliases). Toners/cartridges, batteries, media and cables are flagged is_consumable because bulk items distort unit counts. Telephone sets and IP phones are one type ('Telephone / IP Phone'): the FY2023-24 sheet only has an 'IP PHONE' column, so splitting them would fake a trend break (e.g. the 2,021-unit State Department for Energy delivery in 2023-24 includes 1,911 toner/cartridge units).")
 
     cur.executemany('INSERT INTO data_quality_log(severity,topic,fy_label,detail,source_ref) VALUES (?,?,?,?,?)', log)

@@ -3,7 +3,7 @@ import os, re, datetime as dt, openpyxl
 
 # The source workbook: set EWASTE_SRC, or keep the latest copy next to app.py under this name.
 SRC = os.environ.get('EWASTE_SRC') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                                   'Grand Summary of Devices Collected (3).xlsx')
+                                                   'Grand Summary of Devices Collected.xlsx')
 
 CATS = ['State Department', 'State Corporation', 'Public University', 'TVET', 'County Government', 'Private Sector']
 

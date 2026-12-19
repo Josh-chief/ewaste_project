@@ -4,7 +4,7 @@ import re
 
 RULES = [
  # ---- Computing
- (r'^(cpus?|cpu deck|desktop computers?|desktop|system units?|computer|all in one desktop|workstation|computer casing)$', 'Desktop / CPU', 'Computers'),
+ (r'^(cpus?|cpu deck|desktop computers?|desktop|system units?|computer|all in one desktop|imac|workstation|computer casing)$', 'Desktop / CPU', 'Computers'),
  (r'^laptop$', 'Laptop', 'Computers'),
  (r'^(laptop (battery|batteries)|assorted laptop batteries)$', 'Laptop Battery', 'Computer Accessories'),
  (r'^laptop (charger|chargers|adapters?|adaptors?)$', 'Laptop Charger/Adapter', 'Computer Accessories'),
@@ -44,7 +44,7 @@ RULES = [
  (r'^(firewalls?|load balancers|internet devices|raw web|relate|satel(l)?ight terminals?)$', 'Firewall / Other Network Device', 'Networking'),
  # ---- Servers & storage
  (r'^(servers?|server rack|server rail|power edge)$', 'Server / Rack', 'Servers & Storage'),
- (r'^(hard disk|hard drive|hdd/sdd|disk raid|storage|compaq drive|tape readers.*|tape library|cd drive)$', 'Hard Disk / Storage', 'Servers & Storage'),
+ (r'^(hard disk|external hard disk|hard drive|hdd/sdd|disk raid|storage|compaq drive|tape readers.*|tape library|cd drive)$', 'Hard Disk / Storage', 'Servers & Storage'),
  (r'^(diskette|diskettes / dvds|cdw|cd-r|assorted video tapes|disco burner|floppy disk)$', 'Optical / Magnetic Media', 'Servers & Storage'),
  # ---- Telecom
  (r'^(telephone (sets|headsets|heads)|landline|exchange panasonic|ip phones?|iip phone|voip|pabx|telephone pabx|pbx machine|panasonic tor 200)$', 'Telephone / IP Phone', 'Telecom'),
