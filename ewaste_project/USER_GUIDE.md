@@ -57,7 +57,6 @@ The menu on the left (the `»` button on a phone) has seven pages. Below them, *
 
 - Total devices collected, and the share from each type of organisation (State Corporation, State Department, Public University and so on).
 - Headline figures: the last full year, the current year compared with the same date last year, the number of organisations, the median delivery size, and the last delivery.
-- **Data notes**: known gaps in the data that affect the figures (see *Things to know about the data* below).
 - **Each fiscal year**: devices, organisations and deliveries per year.
 - A link to the charts.
 

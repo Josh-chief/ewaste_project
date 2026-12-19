@@ -213,11 +213,6 @@ h1.ew-h1, .ew-lede {overflow-wrap: anywhere;}
 .ew-story {font-weight: 500; line-height: 1.55; margin: 6px 0 10px;}
 .ew-split {font-size: .95rem; line-height: 1.5; margin-top: 10px; padding: 8px 12px; border-radius: 8px;
   background: rgba(0,168,136,.1); border-left: 3px solid #00a888;}
-.st-key-card_notes {border-left: 4px solid #d28e05 !important;}
-.ew-notes-h {display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 1.05rem; margin-bottom: 4px;}
-.ew-notes-h span {font-family: "Material Symbols Rounded"; font-size: 1.3rem; color: #d28e05; font-weight: 400;}
-.ew-notes {margin: 0 0 4px 1.1rem; padding: 0; font-size: .95rem; line-height: 1.55;}
-.ew-notes li {margin: 2px 0;}
 /* the monthly grid: months across on wider screens, months down on phones (see page_charts) */
 .st-key-month_tall {display: none;}
 /* latest deliveries (HTML list) */
@@ -421,35 +416,6 @@ def num(x):
 
 
 LARGE = 1000   # a single delivery this big is an outlier: most are under 100 devices
-
-
-def data_notes():
-    """Known gaps and differences in the data, shown on the overview rather than only on the Checks page."""
-    notes = []
-    for r in Q("SELECT fiscal_year, COUNT(*) n FROM v_deliveries WHERE delivery_date IS NULL GROUP BY 1").itertuples():
-        notes.append(f"<b>FY{r.fiscal_year} has no delivery dates</b> ({r.n} deliveries), so it is left out of the "
-                     "like-for-like, cumulative, monthly and seasonal views.")
-    mm = Q("""SELECT COUNT(*) AS n, COALESCE(SUM(ABS(diff)), 0) AS a FROM (
-                SELECT c.delivered_qty - SUM(ci.quantity) AS diff FROM collections c
-                JOIN collection_items ci ON ci.collection_id = c.collection_id GROUP BY c.collection_id, c.delivered_qty
-                HAVING c.delivered_qty - SUM(ci.quantity) <> 0) x""").iloc[0]
-    if mm.n:
-        notes.append(f"<b>{int(mm.n)} collections</b> have device breakdowns that don't add up to their delivered totals "
-                     f"({int(mm.a):,} items in all), so device-type figures differ slightly from totals.")
-    summ, _ = yearly_totals()
-    shown, listed = int(summ.devices_delivered.sum()), int(summ.from_deliveries.sum())
-    if shown != listed:
-        notes.append(f"<b>Yearly totals follow the printed Grand Summary</b> ({shown:,} devices). The delivery lists add up to "
-                     f"{listed:,}, so pages built from single deliveries can differ slightly.")
-    multi = int(Q("SELECT COUNT(*) FROM (SELECT organization FROM v_deliveries GROUP BY organization HAVING COUNT(DISTINCT category) > 1) x").iloc[0, 0])
-    if multi:
-        notes.append(f"<b>{multi} organisations</b> are recorded under more than one organisation type, which shifts the type shares.")
-    if not notes:
-        return
-    with card("notes"):
-        html_block('<div class="ew-notes-h"><span class="material-symbols-rounded">info</span>Data notes</div><ul class="ew-notes">'
-                   + "".join(f"<li>{n}</li>" for n in notes) + "</ul>")
-        st.page_link(PAGES["Records"][0], label="See the details in Checks & history", icon=":material/arrow_forward:")
 
 
 def latest_deliveries(n=6):
@@ -721,7 +687,6 @@ def page_overview():
         f'<div class="ew-tile{" wide" if w else ""}"><div class="ew-label">{t}</div><div class="ew-value">{v}</div>'
         f'<div class="ew-sub">{html.escape(s)}</div></div>' for (t, v, s), w in zip(tiles, wide)) + "</div>")
 
-    data_notes()
     year_table(summ, last)
     latest_deliveries()
     with card("more"):
