@@ -168,7 +168,7 @@ Ready-made views for analysis: `v_fy_summary`, `v_fy_category`, `v_monthly`, `v_
 
 ## Things to know about the data
 
-- **Two totals.** The dated delivery list adds up to 49,591 devices; the printed Grand Summary adds up to 49,553. The difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list; `check` and the website's Reconciliation tab show the differences by organisation type.
+- **Two totals.** The dated delivery list adds up to 49,591 devices; the printed Grand Summary adds up to 49,553. The difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list. The website's yearly and all-years totals follow the printed Grand Summary for completed years, and the database for the year in progress; `check` and the website's Reconciliation tab show the differences by organisation type.
 - **FY2022-23 has no delivery dates**, so monthly and within-year views start in FY2023-24.
 - **Date repairs.** 12 FY2024-25 dates that Excel stored with day and month swapped were swapped back, and one year typo ('27th March 2025' in FY2023-24) was read as 2024. Cells with several dates use the first date. The original value is kept in `deliveries.date_as_recorded`.
 - **Breakdown vs delivered.** In 16 collections the device-type counts do not add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana -49). Both figures are kept; `v_collection_check` lists them.

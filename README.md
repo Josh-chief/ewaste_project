@@ -101,7 +101,7 @@ The two analysis views most queries need. Both exist in Postgres and SQLite.
 
 ### Known limitations
 
-- **Two totals disagree.** The dated delivery list sums to **49,591**; the printed Grand Summary sums to **49,553**. The +38 difference is in FY2023-24 (+36) and FY2024-25 (+2). The database follows the delivery list.
+- **Two totals disagree.** The dated delivery list sums to **49,591**; the printed Grand Summary sums to **49,553**. The +38 difference is in FY2023-24 (+36) and FY2024-25 (+2). The database, and the figures in this README, follow the delivery list. The dashboard's yearly and all-years totals follow the printed Grand Summary for completed years.
 - **FY2022-23 has no delivery dates**, so monthly and within-year analysis starts in FY2023-24.
 - **Breakdowns don't always match deliveries.** In 16 of 258 collections, the device-type counts don't add up to the delivered quantity (for example Migori Teachers College +74, KenGen Upper Tana −49). Both figures are kept, so itemised totals (49,637) differ slightly from delivered totals.
 - **No geography.** The workbook records organisations, not counties, so there is no regional breakdown.

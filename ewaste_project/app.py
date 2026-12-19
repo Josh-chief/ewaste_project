@@ -436,9 +436,11 @@ def data_notes():
     if mm.n:
         notes.append(f"<b>{int(mm.n)} collections</b> have device breakdowns that don't add up to their delivered totals "
                      f"({int(mm.a):,} items in all), so device-type figures differ slightly from totals.")
-    rec = int(Q("SELECT COUNT(*) FROM v_reconciliation WHERE difference != 0").iloc[0, 0])
-    if rec:
-        notes.append(f"<b>{rec} year-and-type totals</b> differ from the printed Grand Summary.")
+    summ, _ = yearly_totals()
+    shown, listed = int(summ.devices_delivered.sum()), int(summ.from_deliveries.sum())
+    if shown != listed:
+        notes.append(f"<b>Yearly totals follow the printed Grand Summary</b> ({shown:,} devices). The delivery lists add up to "
+                     f"{listed:,}, so pages built from single deliveries can differ slightly.")
     multi = int(Q("SELECT COUNT(*) FROM (SELECT organization FROM v_deliveries GROUP BY organization HAVING COUNT(DISTINCT category) > 1) x").iloc[0, 0])
     if multi:
         notes.append(f"<b>{multi} organisations</b> are recorded under more than one organisation type, which shifts the type shares.")
@@ -586,7 +588,7 @@ def outlook(d, dated_fys, ytd, row, cur, last):
     with c2, card("outlook"):
         if cur not in row.index or row.loc[cur, "is_complete"]:
             return
-        rest = {f: int(row.loc[f, "devices_delivered"]) - ytd[f] for f in done}
+        rest = {f: int(row.loc[f, "from_deliveries"]) - ytd[f] for f in done}
         mid = ytd[cur] + sum(rest.values()) / len(rest)
         lo_, hi_ = ytd[cur] + min(rest.values()), ytd[cur] + max(rest.values())
         html_block(f'<p class="ew-title">FY{cur} outlook</p>'
@@ -601,10 +603,30 @@ def outlook(d, dated_fys, ytd, row, cur, last):
 
 
 # ================================================================== pages: view
+def yearly_totals():
+    """Devices per fiscal year, and per year and organisation type, as the printed Grand Summary gives them.
+
+    Complete years use the printed figures (reported_summary); the year in progress uses the database, so new
+    deliveries count straight away. `from_deliveries` keeps the sum of the delivery list for within-year sums."""
+    summ = Q("SELECT fiscal_year, is_complete, devices_delivered, organizations, deliveries FROM v_fy_summary ORDER BY fiscal_year")
+    g = Q("SELECT fiscal_year, category, devices_delivered, organizations FROM v_fy_category")
+    printed = Q("""SELECT r.fiscal_year, r.category, r.grand_summary_qty AS printed FROM v_reconciliation r
+                   JOIN fiscal_years fy ON fy.label = r.fiscal_year
+                   WHERE fy.is_complete = TRUE AND r.grand_summary_qty IS NOT NULL""")
+    summ["from_deliveries"] = summ.devices_delivered
+    if len(printed):
+        g = g.merge(printed, on=["fiscal_year", "category"], how="left")
+        g["devices_delivered"] = g.printed.fillna(g.devices_delivered).astype(int)
+        g = g.drop(columns="printed")
+        by_year = printed.groupby("fiscal_year").printed.sum()
+        summ["devices_delivered"] = summ.fiscal_year.map(by_year).fillna(summ.devices_delivered).astype(int)
+    return summ, g
+
+
 def base():
     """Figures both the Overview and the Charts page need. The queries are cached, so this is quick."""
     fys = Q("SELECT label, start_date, is_complete FROM fiscal_years ORDER BY fy_id")
-    summ = Q("SELECT fiscal_year, is_complete, devices_delivered, organizations, deliveries FROM v_fy_summary ORDER BY fiscal_year")
+    summ, g = yearly_totals()
     if summ.empty:
         st.info("No collections in the database yet."); st.stop()
     d = Q("SELECT fiscal_year, delivery_date, organization, quantity FROM v_deliveries WHERE delivery_date IS NOT NULL")
@@ -615,7 +637,6 @@ def base():
     dated_fys = [f for f in summ.fiscal_year if f in set(d.fiscal_year)]
     ytd = {f: int(d[(d.fiscal_year == f) & (d.date <= fy_cutoff(start[f], last))].quantity.sum()) for f in dated_fys}
     cats, cmap = category_colors()
-    g = Q("SELECT fiscal_year, category, devices_delivered, organizations FROM v_fy_category")
     g["share"] = 100 * g.devices_delivered / g.groupby("fiscal_year").devices_delivered.transform("sum")
     full = summ[summ.is_complete == 1].fiscal_year.tolist()
     first, latest = summ.fiscal_year.iloc[0], summ.fiscal_year.iloc[-1]
@@ -649,8 +670,9 @@ def page_overview():
         it = Q("SELECT SUM(quantity) n, SUM(CASE WHEN is_consumable = TRUE THEN quantity ELSE 0 END) c FROM v_items").iloc[0]
         split = ""
         if it.n and it.c:
-            split = (f'<div class="ew-split"><b>About {int(it.n - it.c):,} core devices</b> and {int(it.c):,} consumables '
-                     f'(toner, batteries, cables, media). Consumables are {100 * it.c / it.n:.0f}% of the items in the device breakdowns.</div>')
+            con_pct = round(100 * it.c / it.n)      # shares, not counts: the breakdowns don't add up exactly to the total
+            split = (f'<div class="ew-split"><b>About {100 - con_pct}% core devices</b> and {con_pct}% consumables '
+                     f'(toner, batteries, cables, media), based on the device breakdowns.</div>')
         a.markdown(f'<div class="ew-label">Devices collected, all years</div><div class="ew-hero">{total:,}</div>'
                    f'<div class="ew-sub">{len(summ)} fiscal years, {span}{upto} · {int(summ.deliveries.sum()):,} deliveries</div>{split}',
                    unsafe_allow_html=True)
@@ -780,7 +802,7 @@ def page_charts():
                           hovertemplate="%{x}, " + cut_label + "<br>%{y:,} devices<extra></extra>")
         fig.update_yaxes(range=[0, l.units.max() * 1.15])
         done = [f for f in dated_fys if row.loc[f, "is_complete"]]
-        shares = [100 * ytd[f] / row.loc[f, "devices_delivered"] for f in done]
+        shares = [100 * ytd[f] / row.loc[f, "from_deliveries"] for f in done]
         note = (f" Only {min(shares):.0f} to {max(shares):.0f}% of a full year had usually arrived by {day_mon(last)}, "
                 "so early-year comparisons swing a lot." if shares else "")
         undated = [f for f in summ.fiscal_year if f not in dated_fys]
@@ -1124,7 +1146,7 @@ def sidebar():
                 else:
                     st.page_link(p, width="stretch")
 
-    summ = Q("SELECT fiscal_year, is_complete, devices_delivered FROM v_fy_summary ORDER BY fiscal_year")
+    summ, _ = yearly_totals()
     last = Q("SELECT MAX(delivery_date) FROM v_deliveries").iloc[0, 0]
     rows = []
     if len(summ):
